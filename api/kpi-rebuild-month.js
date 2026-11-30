@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import admin from 'firebase-admin'
 
-export const maxDuration = 60'
+export const maxDuration = 60
 
 const require = createRequire(import.meta.url)
 const { rebuildKpiMonth } = require('../functions/kpiQualifier.js')

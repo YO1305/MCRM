@@ -1,4 +1,5 @@
 import type { Client } from '@/types/client.types'
+import type { KpiLeadLog } from '@/types/kpiLead.types'
 import type { User } from '@/types/user.types'
 import { stageKpiBucket } from '@/constants/clientStages'
 import type {
@@ -222,9 +223,43 @@ export function payrollDocId(role: KpiPayrollRole, month: string) {
 
 export function findPayrollManager(users: User[], role: KpiPayrollRole): User | undefined {
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const samePos = users.filter((u) => u.isActive !== false && u.position === tpl.position)
-  const byName = samePos.find((u) => u.name.toLowerCase().includes(tpl.nameHint))
-  return byName || samePos[0]
+  const active = users.filter((u) => u.isActive !== false)
+  const byName = active.find((u) => u.name.toLowerCase().includes(tpl.nameHint))
+  if (byName) return byName
+  const samePos = active.filter((u) => u.position === tpl.position)
+  return samePos[0]
+}
+
+function logName(lead: KpiLeadLog): string {
+  return (lead.assignedToName || '').toLowerCase()
+}
+
+/** Факт зарплаты: сначала uid, потом ФИО, иначе весь журнал месяца (не прячем 22 лида за нулём). */
+export function filterKpiLeadsForManager(
+  all: KpiLeadLog[],
+  manager: User | undefined,
+  role: KpiPayrollRole,
+): { leads: KpiLeadLog[]; match: 'id' | 'name' | 'month' } {
+  if (!all.length) return { leads: [], match: 'id' }
+  const hint = KPI_ROLE_TEMPLATES[role].nameHint
+  const otherHint = KPI_ROLE_TEMPLATES[role === 'aygul' ? 'kunduz' : 'aygul'].nameHint
+  const managerName = (manager?.name || '').toLowerCase()
+
+  if (manager?.id) {
+    const byId = all.filter((l) => l.assignedTo && l.assignedTo === manager.id)
+    if (byId.length) return { leads: byId, match: 'id' }
+  }
+
+  const byName = all.filter((l) => {
+    const n = logName(l)
+    if (hint && n.includes(hint)) return true
+    if (managerName.length >= 3 && n.includes(managerName)) return true
+    return false
+  })
+  if (byName.length) return { leads: byName, match: 'name' }
+
+  const notOther = all.filter((l) => !otherHint || !logName(l).includes(otherHint))
+  return { leads: notOther.length ? notOther : all, match: 'month' }
 }
 
 export function formatKpiMoney(amount: number): string {

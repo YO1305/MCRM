@@ -9,53 +9,56 @@ function leadCategories(lead: KpiLeadLog): LeadCategory[] {
   return lead.category ? [lead.category] : []
 }
 
+export function kpiLeadCounts(leads: KpiLeadLog[]): KpiLeadCounts {
+  let fabric = 0
+  let finished = 0
+  let europe = 0
+  for (const lead of leads) {
+    const cats = leadCategories(lead)
+    if (cats.includes('fabric')) fabric += 1
+    if (cats.includes('finished')) finished += 1
+    if (cats.includes('europe')) europe += 1
+  }
+  return { fabric, finished, europe, total: leads.length }
+}
+
 /**
- * Real-time KPI lead counts for a manager (or all) for a given month.
- * Europe / fabric / finished: one lead can contribute to fabric+finished if both products.
- * total = unique leads (documents).
+ * Журнал KPI за месяц. Всегда читаем по одному полю `month` (без составного индекса).
+ * Фильтр по менеджеру — в памяти, иначе пустой assignedTo/чужой uid даёт фейковый ноль.
  */
 export function useKpiLeads(userId: string, month: string = getCurrentMonth()) {
-  const [leads, setLeads] = useState<KpiLeadLog[]>([])
+  const [monthLeads, setMonthLeads] = useState<KpiLeadLog[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!userId) {
-      setLeads([])
-      setLoading(false)
-      return
-    }
-
     setLoading(true)
-    const constraints =
-      userId === 'all'
-        ? [where('month', '==', month)]
-        : [where('assignedTo', '==', userId), where('month', '==', month)]
-
+    setError('')
     const unsubscribe = subscribeToCollection<KpiLeadLog>(
       'kpi_lead_log',
-      constraints,
+      [where('month', '==', month)],
       (data) => {
-        setLeads(data)
+        setMonthLeads(data)
         setLoading(false)
+        setError('')
       },
-      () => setLoading(false),
+      (err) => {
+        setMonthLeads([])
+        setLoading(false)
+        setError(err.message || 'Не удалось прочитать журнал KPI')
+      },
     )
 
     return unsubscribe
-  }, [userId, month])
+  }, [month])
 
-  const counts: KpiLeadCounts = useMemo(() => {
-    let fabric = 0
-    let finished = 0
-    let europe = 0
-    for (const lead of leads) {
-      const cats = leadCategories(lead)
-      if (cats.includes('fabric')) fabric += 1
-      if (cats.includes('finished')) finished += 1
-      if (cats.includes('europe')) europe += 1
-    }
-    return { fabric, finished, europe, total: leads.length }
-  }, [leads])
+  const leads = useMemo(() => {
+    if (!userId || userId === 'all') return monthLeads
+    const byId = monthLeads.filter((l) => l.assignedTo === userId)
+    return byId
+  }, [monthLeads, userId])
 
-  return { counts, leads, loading }
+  const counts = useMemo(() => kpiLeadCounts(leads), [leads])
+
+  return { counts, leads, monthLeads, loading, error }
 }

@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 import { useUsers } from '@/hooks/useUsers'
-import { useKpiLeads } from '@/hooks/useKpiLeads'
+import { kpiLeadCounts, useKpiLeads } from '@/hooks/useKpiLeads'
 import { useKpiPayroll } from '@/hooks/useKpiPayroll'
 import { useKpiDeptPayroll } from '@/hooks/useKpiDeptPayroll'
-import { findPayrollManager } from '@/constants/kpiPayroll'
+import { filterKpiLeadsForManager, findPayrollManager } from '@/constants/kpiPayroll'
 import { leadKpiRatios } from '@/constants/kpiDeptPayroll'
 import type { CertificateFlags, TeamLeadPcts } from '@/types/kpiDeptPayroll.types'
 
@@ -16,18 +16,25 @@ export function useHeadKpiLinks(month: string) {
   const kunduzPayroll = useKpiPayroll('kunduz', month, true)
   const assistantPayroll = useKpiDeptPayroll('assistant', month)
 
-  const aygulLeads = useKpiLeads(aygulUser?.id || '', month)
-  const kunduzLeads = useKpiLeads(kunduzUser?.id || '', month)
+  const { monthLeads } = useKpiLeads('all', month)
+  const aygulCounts = useMemo(
+    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, aygulUser, 'aygul').leads),
+    [monthLeads, aygulUser],
+  )
+  const kunduzCounts = useMemo(
+    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, kunduzUser, 'kunduz').leads),
+    [monthLeads, kunduzUser],
+  )
 
   const aygulFacts = aygulPayroll.inputs.leadOverride ?? {
-    fabric: aygulLeads.counts.fabric,
-    finished: aygulLeads.counts.finished,
-    europe: aygulLeads.counts.europe,
+    fabric: aygulCounts.fabric,
+    finished: aygulCounts.finished,
+    europe: aygulCounts.europe,
   }
   const kunduzFacts = kunduzPayroll.inputs.leadOverride ?? {
-    fabric: kunduzLeads.counts.fabric,
-    finished: kunduzLeads.counts.finished,
-    europe: kunduzLeads.counts.europe,
+    fabric: kunduzCounts.fabric,
+    finished: kunduzCounts.finished,
+    europe: kunduzCounts.europe,
   }
 
   const aygulPct = leadKpiRatios(aygulFacts)

@@ -4,7 +4,7 @@ import { resolveKpiCategories } from '@/constants/leadProducts'
 import type { Client, ClientHistoryEntry } from '@/types/client.types'
 import type { KpiLeadLog, LeadCategory } from '@/types/kpiLead.types'
 import { calculateActiveDaysFromHistory } from '@/utils/groqLeadActivity'
-import { classifyLeadHistoryEntry, evaluateKpiLead, historyForKpiClock, isPauseText, KPI_SKIP_TYPES, type LeadStepKind } from '@/utils/kpiLeadSteps'
+import { classifyLeadHistoryEntry, evaluateKpiLead, historyForKpiMonth, isPauseText, kpiClockStart, KPI_SKIP_TYPES, type LeadStepKind } from '@/utils/kpiLeadSteps'
 
 const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
 
@@ -45,6 +45,7 @@ export interface HistoryLineExplain {
 
 export interface KpiLeadExplanation {
   counted: boolean
+  dirtyLog: boolean
   verdict: string
   month: string
   clientName: string
@@ -85,11 +86,7 @@ function historyDay(createdAt: unknown): string | null {
     const withToDate = createdAt as { toDate?: () => Date }
     if (typeof withToDate.toDate === 'function') {
       try {
-        const d = withToDate.toDate()
-        const y = d.getFullYear()
-        const m = String(d.getMonth() + 1).padStart(2, '0')
-        const day = String(d.getDate()).padStart(2, '0')
-        return `${y}-${m}-${day}`
+        return withToDate.toDate().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
       } catch {
         /* fall through */
       }
@@ -98,18 +95,19 @@ function historyDay(createdAt: unknown): string | null {
       (createdAt as { seconds?: number }).seconds ??
       (createdAt as { _seconds?: number })._seconds
     if (typeof seconds === 'number') {
-      const d = new Date(seconds * 1000)
-      const y = d.getFullYear()
-      const m = String(d.getMonth() + 1).padStart(2, '0')
-      const day = String(d.getDate()).padStart(2, '0')
-      return `${y}-${m}-${day}`
+      return new Date(seconds * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
     }
   }
   return null
 }
 
-export function resolveActiveMonthsForMonth(client: Client, month: string): number {
-  const raw = String(client.workResumedDate || client.openedDate || client.openedMonth || '').slice(0, 7)
+export function resolveActiveMonthsForMonth(
+  client: Client,
+  month: string,
+  history?: ClientHistoryEntry[],
+): number {
+  const clock = history ? kpiClockStart(client, history) : null
+  const raw = String(clock || client.workResumedDate || client.openedDate || client.openedMonth || '').slice(0, 7)
   if (!/^\d{4}-\d{2}$/.test(raw) || !/^\d{4}-\d{2}$/.test(month)) return 1
   const [oy, om] = raw.split('-').map(Number)
   const [ty, tm] = month.split('-').map(Number)
@@ -185,7 +183,7 @@ export function explainKpiLead(opts: {
 
   const journalLabel = classifyJournalLabel(monthEntries, client.waitStatus)
   const activeDays = calculateActiveDaysFromHistory(monthEntries, month)
-  const activeMonths = resolveActiveMonthsForMonth(client, month)
+  const activeMonths = resolveActiveMonthsForMonth(client, month, history)
   const openedRaw = client.openedDate || client.openedMonth || 'не указана (система берёт 1-й месяц)'
   const shelvesFromCard = resolveKpiCategories(client.country, client.products || [])
   const shelvesFromLog: LeadCategory[] = log
@@ -203,7 +201,10 @@ export function explainKpiLead(opts: {
   const leadStepCount = historyLines.filter((h) => h.kpiCounted).length
   const clientStepCount = leadStepCount
   const needMoreSteps = Math.max(0, minKpiMoments - leadStepCount)
-  const score = evaluateKpiLead(historyForKpiClock(client, monthEntries), minKpiMoments, month)
+  const score = evaluateKpiLead(historyForKpiMonth(client, history, month), minKpiMoments, month)
+  const rulesPass = Boolean(score.qualifies) || autoDeal
+  const adminYes = client.kpiManualMonth === month && client.kpiManualIncluded === true
+  const dirtyLog = counted && !rulesPass && !adminYes
   const firstName = (client.name || 'клиент').split(/\s+/)[0]
 
   const gates: KpiExplainGate[] = []
@@ -219,6 +220,8 @@ export function explainKpiLead(opts: {
     } else {
       blockingReason = `Админ вручную снял лид из KPI за ${formatMonthHuman(month)}. Система сама не вернёт, пока не нажмёте «Засчитать».`
     }
+  } else if (dirtyLog) {
+    blockingReason = `В журнале зарплаты запись есть, но по правилам KPI это не KPI-лид: ${score.reason} Нажмите «Пересчитать KPI за месяц» — такие лиды снимутся. Активный ≠ KPI.`
   } else if (counted) {
     blockingReason = `Засчитан в зарплату за ${formatMonthHuman(month)}. Полки: ${catList(shelvesFromLog)}.`
   } else if (journalLabel === 'paused') {
@@ -238,20 +241,22 @@ export function explainKpiLead(opts: {
   gates.push({
     id: 'human',
     title: 'Простыми словами',
-    status: counted ? 'pass' : 'fail',
+    status: counted && !dirtyLog ? 'pass' : 'fail',
     detail: blockingReason,
   })
 
   gates.push({
     id: 'score',
     title: 'Что учтено / что нет',
-    status: counted ? 'pass' : score.qualifies ? 'info' : 'fail',
-    detail: `За ${formatMonthHuman(month)}: записей ${monthEntries.length}. Рабочих (активный): ${managerWorkCount}. Содержательных шагов KPI: ${leadStepCount} из ${minKpiMoments}. Видов работы: ${score.types}. Дней с шагами: ${score.days}. Сильный шаг: ${score.hasStrong ? 'да' : 'нет'}. ${
-      counted
-        ? 'Порог выполнен — клиент в зарплате.'
-        : score.qualifies
-          ? 'Правила шагов выполнены — нужен переанализ месяца.'
-          : score.reason
+    status: dirtyLog ? 'fail' : counted ? 'pass' : score.qualifies ? 'info' : 'fail',
+    detail: `За ${formatMonthHuman(month)}: записей ${monthEntries.length}. Рабочих (активный): ${managerWorkCount}. Содержательных шагов KPI: ${leadStepCount} из ${minKpiMoments}. Видов работы: ${score.types}. Дней с шагами: ${score.days}. Заброшен: ${score.abandoned ? 'да' : 'нет'}. ${
+      dirtyLog
+        ? 'Журнал зарплаты и правила KPI расходятся. Пересчитайте месяц.'
+        : counted
+          ? 'Порог KPI выполнен — клиент в зарплате.'
+          : score.qualifies
+            ? 'Правила шагов выполнены — нужен пересчёт месяца.'
+            : score.reason
     }`,
   })
 
@@ -412,18 +417,25 @@ export function explainKpiLead(opts: {
   if (!counted) {
     recommendations.push(blockingReason)
     recommendations.push(...howToFix)
+  } else if (dirtyLog) {
+    recommendations.push(
+      `Сейчас в зарплате по ошибке. Нужно ещё ${needMoreSteps} шагов KPI или пересчёт месяца, чтобы убрать лид из факта.`,
+    )
   } else {
     recommendations.push(
       `Засчитан. В зарплате это +1 к полкам ${catList(shelvesFromLog)}. Новых шагов для этого месяца не нужно.`,
     )
   }
 
-  const verdict = counted
-    ? `ЗАСЧИТАНА в KPI-лиды за ${formatMonthHuman(month)}.`
-    : `НЕ засчитана. ${blockingReason}`
+  const verdict = dirtyLog
+    ? `В журнале есть, по правилам KPI — нет. ${score.reason}`
+    : counted
+      ? `ЗАСЧИТАНА в KPI-лиды за ${formatMonthHuman(month)}.`
+      : `НЕ засчитана. ${blockingReason}`
 
   return {
     counted,
+    dirtyLog,
     verdict,
     month,
     clientName: client.name || client.company || 'Без имени',

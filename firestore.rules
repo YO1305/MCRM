@@ -26,6 +26,18 @@ service cloud.firestore {
         && userDoc().position == position;
     }
 
+    function isHead() {
+      return isSignedIn()
+        && exists(userPath())
+        && (userDoc().position == 'head' || userDoc().role == 'head');
+    }
+
+    function isViewer() {
+      return isSignedIn()
+        && exists(userPath())
+        && (userDoc().role == 'viewer' || userDoc().position == 'viewer');
+    }
+
     match /users/{userId} {
       allow read: if isSignedIn();
       // Свой профиль при регистрации ИЛИ админ добавляет сотрудника в команду
@@ -36,7 +48,7 @@ service cloud.firestore {
 
     match /tasks/{taskId} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || resource.data.assignedTo == request.auth.uid
         || resource.data.createdBy == request.auth.uid;
       allow create: if isSignedIn()
@@ -48,20 +60,20 @@ service cloud.firestore {
         && request.resource.data.title.size() > 0
         && (
           isAdmin()
-          || hasPosition('head')
+          || isHead()
           || request.resource.data.assignedTo == request.auth.uid
         );
       allow update: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || resource.data.assignedTo == request.auth.uid
         || resource.data.createdBy == request.auth.uid;
       allow delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || resource.data.createdBy == request.auth.uid;
 
       match /comments/{commentId} {
         allow read: if isAdmin()
-          || hasPosition('head')
+          || isHead()
           || get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedTo == request.auth.uid
           || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid;
         allow create: if isSignedIn()
@@ -70,7 +82,7 @@ service cloud.firestore {
           && request.resource.data.text.size() > 0
           && (
             isAdmin()
-            || hasPosition('head')
+            || isHead()
             || get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedTo == request.auth.uid
             || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid
           );
@@ -87,31 +99,35 @@ service cloud.firestore {
     match /task_templates/{templateId} {
       allow read: if isSignedIn();
       allow create: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || (
           hasPosition('designer')
           && request.resource.data.userId == request.auth.uid
         );
       allow delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || (
           hasPosition('designer')
           && resource.data.userId == request.auth.uid
         );
       allow update: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || (isSignedIn() && resource.data.userId == request.auth.uid);
     }
 
     match /clients/{clientId} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
+        || isViewer()
         || resource.data.assignedTo == request.auth.uid
         || resource.data.salesManagerId == request.auth.uid;
-      allow create: if isSignedIn();
-      allow update: if isAdmin()
-        || resource.data.assignedTo == request.auth.uid
-        || resource.data.salesManagerId == request.auth.uid;
+      allow create: if isSignedIn() && !isViewer();
+      allow update: if !isViewer()
+        && (
+          isAdmin()
+          || resource.data.assignedTo == request.auth.uid
+          || resource.data.salesManagerId == request.auth.uid
+        );
       allow delete: if isAdmin();
     }
 
@@ -133,7 +149,7 @@ service cloud.firestore {
 
     match /client_history/{historyId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn();
+      allow create: if isSignedIn() && !isViewer();
       allow update, delete: if isAdmin();
     }
 
@@ -150,20 +166,22 @@ service cloud.firestore {
 
     match /kpi_lead_log/{logId} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
+        || isViewer()
         || resource.data.assignedTo == request.auth.uid;
       allow create: if isAdmin();
       allow update, delete: if isAdmin();
     }
 
     match /kpi_payroll/{docId} {
-      allow read, write: if isAdmin() || hasPosition('head');
+      allow read: if isAdmin() || isHead() || isViewer();
+      allow write: if isAdmin() || isHead();
     }
 
     function canWriteCatalogue() {
       return isAdmin()
         || hasPosition('designer')
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1')
         || hasPosition('leads_manager_2');
     }
@@ -177,7 +195,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewCount'])
           && request.resource.data.viewCount == resource.data.viewCount + 1
         );
-      allow delete: if isAdmin() || hasPosition('head');
+      allow delete: if isAdmin() || isHead();
     }
 
     // Public landing contacts. Edit in CRM «Каталог и КП» or in Firebase Console:
@@ -212,105 +230,105 @@ service cloud.firestore {
     match /showroom_items/{itemId} {
       allow read: if isSignedIn();
       allow write: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_2');
     }
 
     match /showroom_settings/{id} {
       allow read: if isSignedIn();
       allow write: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_2');
     }
 
     match /showroom_checklist/{logId} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_2');
       allow create, update: if isSignedIn()
         && (
           isAdmin()
-          || hasPosition('head')
+          || isHead()
           || hasPosition('leads_manager_2')
         );
-      allow delete: if isAdmin() || hasPosition('head');
+      allow delete: if isAdmin() || isHead();
     }
 
     match /smm_teams/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /smm_content_items/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /smm_content_facts/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /smm_metrics/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /smm_payment_items/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /smm_payments/{id} {
       allow read: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
       allow create, update, delete: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('leads_manager_1');
     }
 
     match /dev_projects/{projectId} {
       allow read: if isSignedIn()
-        && (isAdmin() || hasPosition('head') || hasPosition('dev_manager'));
-      allow create, update: if isAdmin() || hasPosition('head');
+        && (isAdmin() || isHead() || hasPosition('dev_manager'));
+      allow create, update: if isAdmin() || isHead();
       allow delete: if isAdmin();
     }
 
     match /dev_subtasks/{subtaskId} {
       allow read: if isSignedIn()
-        && (isAdmin() || hasPosition('head') || hasPosition('dev_manager'));
-      allow create: if isAdmin() || hasPosition('head') || hasPosition('dev_manager');
+        && (isAdmin() || isHead() || hasPosition('dev_manager'));
+      allow create: if isAdmin() || isHead() || hasPosition('dev_manager');
       allow update: if isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('dev_manager');
-      allow delete: if isAdmin() || hasPosition('head');
+      allow delete: if isAdmin() || isHead();
 
       match /comments/{commentId} {
         allow read: if isSignedIn()
-          && (isAdmin() || hasPosition('head') || hasPosition('dev_manager'));
+          && (isAdmin() || isHead() || hasPosition('dev_manager'));
         allow create: if isSignedIn()
-          && (isAdmin() || hasPosition('head') || hasPosition('dev_manager'))
+          && (isAdmin() || isHead() || hasPosition('dev_manager'))
           && request.resource.data.authorId == request.auth.uid;
         allow update, delete: if isAdmin()
           || resource.data.authorId == request.auth.uid;
@@ -319,8 +337,8 @@ service cloud.firestore {
 
     match /dev_templates/{templateId} {
       allow read: if isSignedIn()
-        && (isAdmin() || hasPosition('head') || hasPosition('dev_manager'));
-      allow create, update, delete: if isAdmin() || hasPosition('head');
+        && (isAdmin() || isHead() || hasPosition('dev_manager'));
+      allow create, update, delete: if isAdmin() || isHead();
     }
 
     match /milestones/{milestoneId} {
@@ -368,7 +386,7 @@ service cloud.firestore {
 
     function canManageShops() {
       return isAdmin()
-        || hasPosition('head')
+        || isHead()
         || hasPosition('operator')
         || (
           userDoc().enabledSections is list

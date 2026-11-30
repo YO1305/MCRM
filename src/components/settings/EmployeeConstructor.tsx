@@ -14,10 +14,11 @@ import {
   type AppSection,
 } from '@/constants/access'
 import { POSITION_LABELS } from '@/constants/positions'
+import { ROLE_HINTS, ROLE_LABELS, positionForRole } from '@/constants/roles'
 import { TASK_PRIORITIES } from '@/constants/taskMeta'
 import { isRecurringTasksPaused, RECURRENCE_LABELS } from '@/utils/taskTemplates'
 import { formatISODateShort, todayISO } from '@/utils/dates'
-import type { User } from '@/types/user.types'
+import type { Position, Role, User } from '@/types/user.types'
 import type { TaskRecurrence, TaskTemplate } from '@/types/taskTemplate.types'
 import type { TaskPriority } from '@/types/task.types'
 
@@ -260,7 +261,8 @@ export function EmployeeConstructor({ member, onClose }: EmployeeConstructorProp
           <div>
             <h2 className="text-lg font-bold text-text">Настройки · {member.name}</h2>
             <p className="text-xs text-muted">
-              {POSITION_LABELS[member.position]} · логин/пароль, меню и постоянные задачи
+              {ROLE_LABELS[member.role] || member.role} · {POSITION_LABELS[member.position]} · логин,
+              меню и задачи
             </p>
           </div>
           <button
@@ -275,6 +277,7 @@ export function EmployeeConstructor({ member, onClose }: EmployeeConstructorProp
 
         <div className="space-y-6 p-4 sm:p-5">
           <CredentialsSection member={member} />
+          <RoleSection member={member} />
 
           <PauseTasksSection
             member={member}
@@ -893,6 +896,81 @@ function TemplateFields({
         ))}
       </div>
     </div>
+  )
+}
+
+function RoleSection({ member }: { member: User }) {
+  const [role, setRole] = useState<Role>(member.role || 'employee')
+  const [position, setPosition] = useState<Position>(member.position)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    setRole(member.role || 'employee')
+    setPosition(member.position)
+    setMsg('')
+  }, [member.id, member.role, member.position])
+
+  async function save() {
+    setBusy(true)
+    setMsg('')
+    try {
+      const nextRole = role
+      const nextPos = positionForRole(nextRole, position)
+      await updateDocument('users', member.id, {
+        role: nextRole,
+        position: nextPos,
+      })
+      setMsg('Роль сохранена')
+    } catch (err) {
+      console.error(err)
+      setMsg(err instanceof Error ? err.message : 'Не удалось сохранить роль')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-xl border border-gray-200 bg-background p-3">
+      <h3 className="text-sm font-semibold text-text">Роль в CRM</h3>
+      <p className="text-xs text-muted">{ROLE_HINTS[role]}</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <select
+          value={role}
+          onChange={(e) => {
+            const next = e.target.value as Role
+            setRole(next)
+            setPosition(positionForRole(next, position))
+          }}
+          className="rounded-lg border border-gray-200 bg-surface px-3 py-2 text-sm"
+        >
+          {(['employee', 'head', 'viewer', 'admin'] as const).map((key) => (
+            <option key={key} value={key}>
+              {ROLE_LABELS[key]}
+            </option>
+          ))}
+        </select>
+        {(role === 'employee' || role === 'admin') && (
+          <select
+            value={position}
+            onChange={(e) => setPosition(e.target.value as Position)}
+            className="rounded-lg border border-gray-200 bg-surface px-3 py-2 text-sm"
+          >
+            {(Object.keys(POSITION_LABELS) as Position[])
+              .filter((key) => key !== 'viewer')
+              .map((key) => (
+                <option key={key} value={key}>
+                  {POSITION_LABELS[key]}
+                </option>
+              ))}
+          </select>
+        )}
+      </div>
+      <Button type="button" size="sm" disabled={busy} onClick={() => void save()}>
+        {busy ? 'Сохраняю…' : 'Сохранить роль'}
+      </Button>
+      {msg ? <p className="text-xs text-muted">{msg}</p> : null}
+    </section>
   )
 }
 

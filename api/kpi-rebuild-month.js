@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module'
 import admin from 'firebase-admin'
 
+export const maxDuration = 60
+
 const require = createRequire(import.meta.url)
 const { rebuildKpiMonth } = require('../functions/kpiQualifier.js')
 
@@ -28,7 +30,7 @@ async function assertCaller(req) {
   const decoded = await admin.auth().verifyIdToken(bearer)
   const callerSnap = await admin.firestore().collection('users').doc(decoded.uid).get()
   const data = callerSnap.exists ? callerSnap.data() || {} : {}
-  if (data.role !== 'admin' && data.position !== 'head') {
+  if (data.role !== 'admin' && data.role !== 'head' && data.position !== 'head') {
     const err = new Error('Только администратор или начальник')
     err.status = 403
     throw err
@@ -57,12 +59,25 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Укажите месяц YYYY-MM' })
     }
     const db = admin.firestore()
+    const asked = Number(body.maxClients) || 4
     const result = await rebuildKpiMonth(db, month, {
-      maxClients: Number(body.maxClients) || 50,
+      maxClients: Math.min(4, Math.max(1, asked)),
       offset: Number(body.offset) || 0,
     })
     return res.status(200).json(result)
   } catch (err) {
+    if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err))) {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
+      return res.status(200).json({
+        ok: true,
+        paused: true,
+        month: String(body.month || ''),
+        processed: 0,
+        wrote: 0,
+        remaining: 1,
+        offset: Number(body.offset) || 0,
+      })
+    }
     const status = err.status || 500
     return res.status(status).json({ error: err.message || 'Ошибка пересчёта KPI' })
   }

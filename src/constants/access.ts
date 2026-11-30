@@ -32,9 +32,9 @@ export const SECTION_ACCESS: Record<AppSection, Position[] | 'all' | 'admin'> = 
   tasks: 'all',
   reports: 'all',
   settings: 'all',
-  crm: ['leads_manager_1', 'leads_manager_2', 'operator', 'head'],
+  crm: ['leads_manager_1', 'leads_manager_2', 'operator', 'head', 'viewer'],
   contacts: ['leads_manager_1', 'leads_manager_2'],
-  kpi: ['head'],
+  kpi: ['head', 'viewer'],
   design: ['designer', 'head'],
   showroom: ['leads_manager_2', 'head'],
   labels: ['leads_manager_1', 'leads_manager_2'],
@@ -42,9 +42,9 @@ export const SECTION_ACCESS: Record<AppSection, Position[] | 'all' | 'admin'> = 
   smm_payments: ['leads_manager_1'],
   projects: ['dev_manager', 'head'],
   milestones: ['dev_manager', 'head'],
-  analytics: 'admin',
+  analytics: ['head', 'viewer'],
   requests: 'admin',
-  catalogue: ['designer', 'head', 'leads_manager_1', 'leads_manager_2'],
+  catalogue: ['designer', 'head', 'leads_manager_1', 'leads_manager_2', 'viewer'],
   shops: ['operator', 'head'],
 }
 
@@ -123,7 +123,7 @@ export function canAccessSection(
   },
 ): boolean {
   if (section === 'kpi') {
-    return opts.isAdmin || opts.position === 'head'
+    return opts.isAdmin || opts.position === 'head' || opts.position === 'viewer'
   }
 
   if (opts.isAdmin) return true
@@ -142,6 +142,9 @@ export function canAccessSection(
 
 /** Default menu for a position (constructor / add employee). */
 export function defaultConfigurableSections(position: Position): AppSection[] {
+  if (position === 'viewer') {
+    return ['dashboard', 'reports', 'crm', 'kpi', 'analytics', 'catalogue', 'settings']
+  }
   return CONFIGURABLE_SECTIONS.filter((section) => {
     const rule = SECTION_ACCESS[section]
     if (rule === 'admin') return false

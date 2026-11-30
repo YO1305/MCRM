@@ -14,6 +14,7 @@ import { DepartmentsManager } from '@/components/settings/DepartmentsManager'
 import { CountriesAdminPanel } from '@/components/settings/CountriesAdminPanel'
 import { CrmStagesAdminPanel } from '@/components/settings/CrmStagesAdminPanel'
 import { POSITION_LABELS } from '@/constants/positions'
+import { ROLE_LABELS } from '@/constants/roles'
 import { isRecurringTasksPaused } from '@/utils/taskTemplates'
 import { formatISODateShort, todayISO } from '@/utils/dates'
 import type { User } from '@/types/user.types'
@@ -61,8 +62,8 @@ export function Settings() {
           </div>
           <div>
             <p className="text-muted">Роль</p>
-            <Badge variant={isAdmin ? 'info' : 'default'}>
-              {isAdmin ? 'Администратор' : 'Сотрудник'}
+            <Badge variant={user?.role === 'admin' ? 'info' : user?.role === 'viewer' ? 'warning' : 'default'}>
+              {user ? ROLE_LABELS[user.role] : '—'}
             </Badge>
           </div>
         </div>
@@ -220,8 +221,18 @@ export function Settings() {
                             )}
                           </Badge>
                         ) : null}
-                        <Badge variant={member.role === 'admin' ? 'info' : 'default'}>
-                          {member.role === 'admin' ? 'Admin' : 'Employee'}
+                        <Badge
+                          variant={
+                            member.role === 'admin'
+                              ? 'info'
+                              : member.role === 'viewer'
+                                ? 'warning'
+                                : member.role === 'head'
+                                  ? 'success'
+                                  : 'default'
+                          }
+                        >
+                          {ROLE_LABELS[member.role] || 'Сотрудник'}
                         </Badge>
                         <Button
                           type="button"

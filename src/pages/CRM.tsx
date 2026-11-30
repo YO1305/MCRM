@@ -29,7 +29,7 @@ type ViewMode = 'list' | 'kanban'
 type ScopeFilter = 'active' | 'today' | 'overdue' | 'deal' | 'archive' | 'all'
 
 export function CRM() {
-  const { user, isAdmin, isRealAdmin } = useAuth()
+  const { user, isAdmin, isRealAdmin, canWrite } = useAuth()
   const { canAccess } = useRole()
   const {
     clients,
@@ -250,10 +250,12 @@ export function CRM() {
         <div className="flex flex-wrap items-center gap-2">
           {section === 'funnel' && (
             <>
+              {canWrite && (
               <Button type="button" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
                 Новый клиент
               </Button>
+              )}
               <div className="flex rounded-lg border border-gray-200 bg-surface p-1">
                 <button
                   type="button"

@@ -62,7 +62,7 @@ const emptySales = {
 }
 
 export function useClients() {
-  const { user, isAdmin, isRealAdmin } = useAuth()
+  const { user, isAdmin, isRealAdmin, isHead, isViewer, canWrite } = useAuth()
   const [clients, setClients] = useState<Client[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -76,7 +76,7 @@ export function useClients() {
 
     setLoading(true)
 
-    if (isAdmin || user.position === 'head') {
+    if (isAdmin || isHead || isViewer) {
       return subscribeToCollection<Client>(
         'clients',
         [],
@@ -140,13 +140,14 @@ export function useClients() {
       unsubLead()
       unsubSales()
     }
-  }, [user, isAdmin, user?.position])
+  }, [user, isAdmin, isHead, isViewer, user?.position])
 
   async function createClient(
     input: ClientInput,
     assignee: { id: string; name: string },
   ) {
     if (!user) throw new Error('Not authenticated')
+    if (!canWrite) throw new Error('Наблюдатель не может создавать карточки')
     if (!input.country) throw new Error('Country required')
     const products = normalizeProducts(input.products)
     if (!products.length) throw new Error('Products required')

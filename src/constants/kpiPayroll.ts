@@ -1,4 +1,5 @@
 import type { Client } from '@/types/client.types'
+import type { KpiLeadLog } from '@/types/kpiLead.types'
 import type { User } from '@/types/user.types'
 import { stageKpiBucket } from '@/constants/clientStages'
 import type {
@@ -220,11 +221,65 @@ export function payrollDocId(role: KpiPayrollRole, month: string) {
   return `${role}_${month}`
 }
 
+export function payrollNameHints(role: KpiPayrollRole): string[] {
+  if (role === 'aygul') return ['айгуль', 'айгул', 'aygul', 'aigul']
+  return ['кундуз', 'kunduz']
+}
+
+function nameMatchesHints(name: string, hints: string[]): boolean {
+  const n = name.toLowerCase()
+  return hints.some((h) => n.includes(h))
+}
+
 export function findPayrollManager(users: User[], role: KpiPayrollRole): User | undefined {
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const samePos = users.filter((u) => u.isActive !== false && u.position === tpl.position)
-  const byName = samePos.find((u) => u.name.toLowerCase().includes(tpl.nameHint))
-  return byName || samePos[0]
+  const hints = payrollNameHints(role)
+  const active = users.filter((u) => u.isActive !== false && u.position !== 'head')
+  const byName = active.find((u) => nameMatchesHints(u.name, hints))
+  if (byName) return byName
+  const samePos = active.filter((u) => u.position === tpl.position)
+  const titled = samePos.find((u) => u.name.toLowerCase().includes('старший менеджер'))
+  return titled || samePos[0]
+}
+
+function logName(lead: KpiLeadLog): string {
+  return (lead.assignedToName || '').toLowerCase()
+}
+
+/** Факт зарплаты только этого менеджера. Чужой журнал месяца в цифру не подмешиваем. */
+export function filterKpiLeadsForManager(
+  all: KpiLeadLog[],
+  manager: User | undefined,
+  role: KpiPayrollRole,
+  users: User[] = [],
+): { leads: KpiLeadLog[]; match: 'id' | 'name' | 'none' } {
+  if (!all.length) return { leads: [], match: 'none' }
+  const tpl = KPI_ROLE_TEMPLATES[role]
+  const hints = payrollNameHints(role)
+  const otherHints = payrollNameHints(role === 'aygul' ? 'kunduz' : 'aygul')
+  const ids = new Set<string>()
+  if (manager?.id) ids.add(manager.id)
+  for (const u of users) {
+    if (u.isActive === false || u.position === 'head') continue
+    if (u.position === tpl.position) ids.add(u.id)
+    if (nameMatchesHints(u.name, hints)) ids.add(u.id)
+  }
+
+  const byId = all.filter((l) => l.assignedTo && ids.has(l.assignedTo))
+  if (byId.length) return { leads: byId, match: 'id' }
+
+  const managerName = (manager?.name || '').toLowerCase()
+  const byName = all.filter((l) => {
+    const n = logName(l)
+    if (otherHints.some((h) => n.includes(h))) return false
+    if (nameMatchesHints(n, hints)) return true
+    if (managerName.length >= 3 && n.includes(managerName)) return true
+    if (role === 'aygul' && n.includes('старший менеджер')) return true
+    if (role === 'kunduz' && n.includes('менеджер по лидам') && !n.includes('старший')) return true
+    return false
+  })
+  if (byName.length) return { leads: byName, match: 'name' }
+  return { leads: [], match: 'none' }
 }
 
 export function formatKpiMoney(amount: number): string {

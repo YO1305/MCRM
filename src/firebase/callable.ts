@@ -62,7 +62,12 @@ async function adminApi<T>(path: string, body: unknown): Promise<T> {
   }
 
   if (!res.ok) {
-    const err = new Error(data.error || `Ошибка ${res.status}`)
+    const timeout = res.status === 504 || res.status === 502 || res.status === 503
+    const err = new Error(
+      timeout
+        ? 'Сервер не успел обработать пачку'
+        : data.error || `Ошибка ${res.status}`,
+    )
     ;(err as Error & { code?: string }).code = data.code || `http/${res.status}`
     throw err
   }
@@ -270,16 +275,34 @@ export async function rebuildKpiMonthUntilDone(input: {
   let wrote = 0
   let remaining = 1
   let month = input.month
-  for (let i = 0; i < 20; i += 1) {
-    const result = await rebuildKpiMonthNow({ month: input.month, offset, maxClients: 40 })
-    processed += Number(result.processed) || 0
-    wrote += Number(result.wrote) || 0
-    remaining = Number(result.remaining) || 0
-    offset = Number(result.offset) || offset + 40
-    month = result.month || month
-    input.onProgress?.({ processed, wrote, remaining, month })
-    if (remaining <= 0) {
-      return { ok: true, month, processed, wrote, remaining: 0 }
+  let maxClients = 8
+  let timeouts = 0
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const result = await rebuildKpiMonthNow({ month: input.month, offset, maxClients })
+      processed += Number(result.processed) || 0
+      wrote += Number(result.wrote) || 0
+      remaining = Number(result.remaining) || 0
+      offset = Number(result.offset) || offset + maxClients
+      month = result.month || month
+      timeouts = 0
+      input.onProgress?.({ processed, wrote, remaining, month })
+      if (remaining <= 0) {
+        return { ok: true, month, processed, wrote, remaining: 0 }
+      }
+    } catch (err) {
+      const code = String((err as { code?: string })?.code || '')
+      const msg = err instanceof Error ? err.message : ''
+      const retryable = /504|502|503|не успел|RESOURCE_EXHAUSTED|Quota/i.test(`${code} ${msg}`)
+      if (!retryable || timeouts >= 6) throw err
+      timeouts += 1
+      maxClients = Math.max(3, Math.floor(maxClients / 2))
+      input.onProgress?.({
+        processed,
+        wrote,
+        remaining: Math.max(remaining, 1),
+        month,
+      })
     }
   }
   return { ok: true, month, processed, wrote, remaining }

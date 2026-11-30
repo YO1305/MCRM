@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module'
 import admin from 'firebase-admin'
 
+export const maxDuration = 60'
+
 const require = createRequire(import.meta.url)
 const { rebuildKpiMonth } = require('../functions/kpiQualifier.js')
 
@@ -57,8 +59,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Укажите месяц YYYY-MM' })
     }
     const db = admin.firestore()
+    const asked = Number(body.maxClients) || 8
     const result = await rebuildKpiMonth(db, month, {
-      maxClients: Number(body.maxClients) || 50,
+      maxClients: Math.min(8, Math.max(1, asked)),
       offset: Number(body.offset) || 0,
     })
     return res.status(200).json(result)

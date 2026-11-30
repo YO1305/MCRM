@@ -41,10 +41,10 @@ async function loadClientHistory(db, clientId) {
       .collection('client_history')
       .where('clientId', '==', clientId)
       .orderBy('createdAt', 'desc')
-      .limit(120)
+      .limit(80)
       .get()
   } catch {
-    snap = await db.collection('client_history').where('clientId', '==', clientId).limit(120).get()
+    snap = await db.collection('client_history').where('clientId', '==', clientId).limit(80).get()
   }
   return snap.docs.map((d) => {
     const data = d.data() || {}

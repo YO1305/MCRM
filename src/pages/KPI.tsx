@@ -167,8 +167,8 @@ function KpiPayrollPage({
     error: journalError,
   } = useKpiLeads('all', month)
   const picked = useMemo(
-    () => filterKpiLeadsForManager(allLeads, manager, role),
-    [allLeads, manager, role],
+    () => filterKpiLeadsForManager(allLeads, manager, role, users),
+    [allLeads, manager, role, users],
   )
   const leads = picked.leads
   const counts = useMemo(() => kpiLeadCounts(leads), [leads])
@@ -525,7 +525,12 @@ function KpiPayrollPage({
                     )
                   })
                   .catch((e) => {
-                    setRecountMsg(e instanceof Error ? e.message : 'Не удалось пересчитать KPI')
+                    const msg = e instanceof Error ? e.message : 'Не удалось пересчитать KPI'
+                    setRecountMsg(
+                      /не успел|504|502|503/i.test(msg)
+                        ? `${msg}. Нажмите «Пересчитать» ещё раз — продолжит меньшими пачками.`
+                        : msg,
+                    )
                   })
                   .finally(() => setRecounting(false))
               }}
@@ -560,10 +565,11 @@ function KpiPayrollPage({
         {recountMsg ? <p className="text-sm text-muted">{recountMsg}</p> : null}
         {exportErr ? <p className="text-xs text-danger">{exportErr}</p> : null}
         {journalError ? <p className="text-sm text-danger">{journalError}</p> : null}
-        {picked.match === 'month' && leads.length > 0 ? (
+        {picked.match === 'none' && allLeads.length > 0 ? (
           <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            В журнале {allLeads.length} лидов за месяц, uid «{manager?.name || tpl.shortName}» не
-            совпал. Показываем журнал месяца, чтобы факт не был нулём. Проверьте ФИО на карточках.
+            В журнале {allLeads.length} лидов за месяц, но не к «{manager?.name || tpl.shortName}».
+            В зарплату этого экрана их не подставляю — иначе чужие лиды попадут в ткань / ГП /
+            Европу. Карточки должны быть на старшем менеджере по лидам (Айгуль), не на начальнике.
           </p>
         ) : null}
         {leadsLoading ? (

@@ -18,12 +18,12 @@ export function useHeadKpiLinks(month: string) {
 
   const { monthLeads } = useKpiLeads('all', month)
   const aygulCounts = useMemo(
-    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, aygulUser, 'aygul').leads),
-    [monthLeads, aygulUser],
+    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, aygulUser, 'aygul', users).leads),
+    [monthLeads, aygulUser, users],
   )
   const kunduzCounts = useMemo(
-    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, kunduzUser, 'kunduz').leads),
-    [monthLeads, kunduzUser],
+    () => kpiLeadCounts(filterKpiLeadsForManager(monthLeads, kunduzUser, 'kunduz', users).leads),
+    [monthLeads, kunduzUser, users],
   )
 
   const aygulFacts = aygulPayroll.inputs.leadOverride ?? {

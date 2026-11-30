@@ -28,9 +28,10 @@ import {
   formatPercent,
   suggestDealsForMonth,
 } from '@/constants/kpiPayroll'
-import { groqActivityIsCurrent } from '@/utils/groqLeadActivity'
 import { exportKpiLeadsExcel } from '@/utils/exportKpiLeadsExcel'
 import { getPayrollMonth } from '@/utils/dates'
+import { runActivityAnalysisUntilDone } from '@/firebase/callable'
+import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
 import type { LeadCategory } from '@/types/kpiLead.types'
 
@@ -170,6 +171,8 @@ function KpiPayrollPage({
   const [exporting, setExporting] = useState(false)
   const [exportErr, setExportErr] = useState('')
   const [tab, setTab] = useState<'pay' | 'guide'>('pay')
+  const [recounting, setRecounting] = useState(false)
+  const [recountMsg, setRecountMsg] = useState('')
   const { leads: allLeads } = useKpiLeads('all', month)
 
   const savedStamp =
@@ -197,29 +200,12 @@ function KpiPayrollPage({
 
   const countedIds = useMemo(() => new Set(leads.map((l) => l.clientId)), [leads])
 
-  const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
-
   const notCounted = useMemo(() => {
     if (!managerId) return []
     return clients
       .filter((c) => c.assignedTo === managerId)
-      // must be active this month (strict check)
-      .filter((c) => groqActivityIsCurrent(c, month) && c.activityLabel === 'active')
-      // not already in the KPI journal — badge on the card is not enough
       .filter((c) => !countedIds.has(c.id))
-      // exclude final stages (rejected/failed/abandoned/deal)
-      .filter((c) => !FINAL_STAGES.has(c.stage))
-      // exclude paused (wait_status contains "на паузе")
-      .filter((c) => !String(c.waitStatus || '').toLowerCase().includes('на паузе'))
-      // exclude leads on 4th month or later
-      .filter((c) => {
-        const raw = String(c.openedDate || c.openedMonth || '').slice(0, 7)
-        if (!/^\d{4}-\d{2}$/.test(raw)) return true
-        const [oy, om] = raw.split('-').map(Number)
-        const [ty, tm] = month.split('-').map(Number)
-        const activeMonths = (ty - oy) * 12 + (tm - om) + 1
-        return activeMonths <= 3
-      })
+      .filter((c) => resolveActiveMonthsForMonth(c, month) <= 3)
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   }, [clients, managerId, month, countedIds])
 
@@ -493,6 +479,39 @@ function KpiPayrollPage({
               ленты истории и без «3 шага / 2 дня».
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={recounting || approved}
+              onClick={() => {
+                setRecountMsg('')
+                setRecounting(true)
+                void runActivityAnalysisUntilDone({
+                  month,
+                  onProgress: (info) => {
+                    setRecountMsg(
+                      info.remaining > 0
+                        ? `Пересчёт: сделано ${info.processed}, осталось ${info.remaining}`
+                        : `Дописываю журнал… ${info.processed}`,
+                    )
+                  },
+                })
+                  .then((result) => {
+                    setRecountMsg(
+                      result.remaining
+                        ? `Остановка: ${result.processed}, не успели ${result.remaining}. Нажмите ещё раз.`
+                        : `KPI за ${formatMonthLabel(month)} пересчитан: ${result.processed || 0} карточек`,
+                    )
+                  })
+                  .catch((e) => {
+                    setRecountMsg(e instanceof Error ? e.message : 'Не удалось пересчитать KPI')
+                  })
+                  .finally(() => setRecounting(false))
+              }}
+            >
+              {recounting ? 'Пересчитываю…' : 'Пересчитать KPI за месяц'}
+            </Button>
           <Button
             type="button"
             size="sm"
@@ -516,14 +535,16 @@ function KpiPayrollPage({
           >
             {exporting ? 'Готовлю Excel…' : 'Скачать Excel'}
           </Button>
+          </div>
         </div>
+        {recountMsg ? <p className="text-sm text-muted">{recountMsg}</p> : null}
         {exportErr ? <p className="text-xs text-danger">{exportErr}</p> : null}
         {leadsLoading ? (
           <p className="text-sm text-muted">Загрузка журнала…</p>
         ) : leads.length === 0 ? (
           <p className="text-sm text-muted">
-            За {formatMonthLabel(month)} нет квалифицированных лидов. Запустите анализ в Настройки →
-            ИИ → KPI квалификация.
+            За {formatMonthLabel(month)} в журнале пока пусто. Нажмите «Пересчитать KPI за месяц» —
+            лиды 1–3 месяца работы засчитаются по истории CRM, у остальных появится причина.
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">
@@ -579,13 +600,13 @@ function KpiPayrollPage({
       </Card>
 
       <Card className="space-y-3">
-        <h2 className="text-base font-semibold text-text">Активные, но не засчитанные</h2>
+        <h2 className="text-base font-semibold text-text">Не засчитаны (1–3 месяц работы)</h2>
         <p className="text-xs text-muted">
-          Клиенты этого менеджера, у кого за месяц есть активность в CRM, но KPI-лид не прошёл.
-          Админ может взять клиента из списка и нажать «Засчитать».
+          Лиды этого менеджера, которые ещё в окне KPI, но в журнал месяца не попали. Под каждым —
+          причина. Админ может нажать «Засчитать».
         </p>
         {notCounted.length === 0 ? (
-          <p className="text-sm text-muted">Таких клиентов нет.</p>
+          <p className="text-sm text-muted">Нет незасчитанных лидов 1–3 месяца у этого менеджера.</p>
         ) : (
           <ul className="divide-y divide-gray-100">
             {notCounted.map((c) => (
@@ -611,8 +632,11 @@ function KpiPayrollPage({
                   )}
                 </div>
                 <p className="mt-1 text-sm leading-relaxed text-muted">
-                  {c.kpiQualificationReason ||
-                    'Нет обоснования: анализ ещё не ставил отказ или не набралось шагов менеджера по клиенту.'}
+                  {c.kpiQualifiedMonth === month && c.kpiQualificationReason
+                    ? c.kpiQualificationReason
+                    : c.kpiQualificationReason
+                      ? `${c.kpiQualificationReason} (оценка была за ${c.kpiQualifiedMonth || 'другой месяц'})`
+                      : 'Пока нет разбора за этот месяц. Нажмите «Пересчитать KPI за месяц».'}
                 </p>
               </li>
             ))}

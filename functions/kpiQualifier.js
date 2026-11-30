@@ -188,18 +188,13 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, opti
   }
 
   if (FINAL_STAGES.has(client.stage)) {
-    return { skipped: 'final', activeMonthsCount: months }
-  }
-
-  if (client.activityLabel !== 'active' || client.activityMonth !== month) {
-    await deleteMonthLog(db, client.id, month)
     await updateClientKpi(db, client.id, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: 'Лид не активный в этом месяце — в KPI не идёт',
+      kpiQualificationReason: `Этап «${client.stage}» — закрытая воронка, в KPI этого месяца не разбирается`,
     })
-    return { qualifies: false, skipped: 'not_active', activeMonthsCount: months }
+    return { skipped: 'final', activeMonthsCount: months }
   }
 
   const parsed = scoreFromHistory(client, history || [], minMoments, month)
@@ -211,7 +206,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, opti
   })
   if (parsed.qualifies) {
     await writeKpiLeadLog(db, client, parsed.significantMoments, month, months)
-  } else {
+  } else if ((history || []).length > 0) {
     await deleteMonthLog(db, client.id, month)
   }
   return { ...parsed, activeMonthsCount: months }

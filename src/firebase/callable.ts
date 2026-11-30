@@ -239,6 +239,52 @@ export async function overrideKpiLead(input: {
   return enqueueSerial(() => adminApi('/api/kpi-lead-override', input), 500)
 }
 
+export async function rebuildKpiMonthNow(input: {
+  month: string
+  offset?: number
+  maxClients?: number
+}): Promise<{
+  ok: boolean
+  month: string
+  processed: number
+  wrote: number
+  remaining: number
+  offset: number
+  total?: number
+}> {
+  return adminApi('/api/kpi-rebuild-month', input)
+}
+
+export async function rebuildKpiMonthUntilDone(input: {
+  month: string
+  onProgress?: (info: { processed: number; wrote: number; remaining: number; month: string }) => void
+}): Promise<{
+  ok: boolean
+  month: string
+  processed: number
+  wrote: number
+  remaining: number
+}> {
+  let offset = 0
+  let processed = 0
+  let wrote = 0
+  let remaining = 1
+  let month = input.month
+  for (let i = 0; i < 20; i += 1) {
+    const result = await rebuildKpiMonthNow({ month: input.month, offset, maxClients: 40 })
+    processed += Number(result.processed) || 0
+    wrote += Number(result.wrote) || 0
+    remaining = Number(result.remaining) || 0
+    offset = Number(result.offset) || offset + 40
+    month = result.month || month
+    input.onProgress?.({ processed, wrote, remaining, month })
+    if (remaining <= 0) {
+      return { ok: true, month, processed, wrote, remaining: 0 }
+    }
+  }
+  return { ok: true, month, processed, wrote, remaining }
+}
+
 /** Keep calling until every open lead for the month is processed. */
 export async function runActivityAnalysisUntilDone(input?: {
   month?: string

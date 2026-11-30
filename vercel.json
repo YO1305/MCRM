@@ -15,6 +15,9 @@
     "api/ai-activity-analysis.js": {
       "maxDuration": 60
     },
+    "api/kpi-rebuild-month.js": {
+      "maxDuration": 60
+    },
     "api/ai-test-prompt.js": {
       "maxDuration": 30
     }

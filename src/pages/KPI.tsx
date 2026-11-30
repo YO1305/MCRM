@@ -30,7 +30,7 @@ import {
 } from '@/constants/kpiPayroll'
 import { exportKpiLeadsExcel } from '@/utils/exportKpiLeadsExcel'
 import { getPayrollMonth } from '@/utils/dates'
-import { runActivityAnalysisUntilDone } from '@/firebase/callable'
+import { rebuildKpiMonthUntilDone } from '@/firebase/callable'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
 import type { LeadCategory } from '@/types/kpiLead.types'
@@ -487,21 +487,21 @@ function KpiPayrollPage({
               onClick={() => {
                 setRecountMsg('')
                 setRecounting(true)
-                void runActivityAnalysisUntilDone({
+                void rebuildKpiMonthUntilDone({
                   month,
                   onProgress: (info) => {
                     setRecountMsg(
                       info.remaining > 0
-                        ? `Пересчёт: сделано ${info.processed}, осталось ${info.remaining}`
-                        : `Дописываю журнал… ${info.processed}`,
+                        ? `Пересчёт: ${info.processed} карточек, засчитано ${info.wrote}, осталось ${info.remaining}`
+                        : `Дописываю журнал… засчитано ${info.wrote}`,
                     )
                   },
                 })
                   .then((result) => {
                     setRecountMsg(
                       result.remaining
-                        ? `Остановка: ${result.processed}, не успели ${result.remaining}. Нажмите ещё раз.`
-                        : `KPI за ${formatMonthLabel(month)} пересчитан: ${result.processed || 0} карточек`,
+                        ? `Остановка: засчитано ${result.wrote} из ${result.processed}. Нажмите ещё раз.`
+                        : `Готово: за ${formatMonthLabel(month)} засчитано ${result.wrote} лидов из ${result.processed} карточек`,
                     )
                   })
                   .catch((e) => {
@@ -543,8 +543,8 @@ function KpiPayrollPage({
           <p className="text-sm text-muted">Загрузка журнала…</p>
         ) : leads.length === 0 ? (
           <p className="text-sm text-muted">
-            За {formatMonthLabel(month)} в журнале пока пусто. Нажмите «Пересчитать KPI за месяц» —
-            лиды 1–3 месяца работы засчитаются по истории CRM, у остальных появится причина.
+            За {formatMonthLabel(month)} в журнале пока пусто. Нажмите «Пересчитать KPI за месяц»:
+            подтянутся лиды октября, если это ещё 1–3 месяц работы, плюс новые с записями в CRM.
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">

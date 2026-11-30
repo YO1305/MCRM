@@ -76,7 +76,7 @@ export function useClients() {
 
     setLoading(true)
 
-    if (isAdmin) {
+    if (isAdmin || user.position === 'head') {
       return subscribeToCollection<Client>(
         'clients',
         [],
@@ -140,7 +140,7 @@ export function useClients() {
       unsubLead()
       unsubSales()
     }
-  }, [user, isAdmin])
+  }, [user, isAdmin, user?.position])
 
   async function createClient(
     input: ClientInput,

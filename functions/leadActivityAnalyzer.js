@@ -472,10 +472,7 @@ async function analyzeOneClient(db, groq, client, config, month, todayStr, optio
   })
   let kpi = null
   try {
-    if (!hasCrmWork(history) && client.stage !== 'deal') {
-      kpi = { skipped: 'empty_month_carry', qualifies: false }
-    } else {
-      kpi = await qualifyLeadForKpi(
+    kpi = await qualifyLeadForKpi(
       db,
       groq,
       {
@@ -489,7 +486,6 @@ async function analyzeOneClient(db, groq, client, config, month, todayStr, optio
       month,
       options,
     )
-    }
   } catch (err) {
     console.error(`KPI step failed for ${client.id}:`, err)
   }
@@ -572,15 +568,44 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
         break
       }
       try {
+        let hist = []
+        try {
+          hist = await loadMonthHistory(db, client.id, month)
+        } catch {
+          hist = []
+        }
+        const fallbackLabel = isPauseText(client.waitStatus)
+          ? 'paused'
+          : hasCrmWork(hist)
+            ? 'active'
+            : 'passive'
+        try {
+          await qualifyLeadForKpi(
+            db,
+            groqClient,
+            {
+              ...client,
+              activityLabel: fallbackLabel,
+              activityMonth: month,
+              activeDaysThisMonth: calculateActiveDays(hist),
+            },
+            hist,
+            config,
+            month,
+            options,
+          )
+        } catch (kpiErr) {
+          console.error(`KPI fallback failed for ${client.id}:`, kpiErr)
+        }
         await db.collection('clients').doc(client.id).update({
-          activityScore: 0,
-          activityLabel: isPauseText(client.waitStatus) ? 'paused' : 'passive',
+          activityScore: fallbackLabel === 'active' ? 55 : 0,
+          activityLabel: fallbackLabel,
           activityMonth: month,
           activityAnalyzedAt: FieldValue.serverTimestamp(),
           activityReason: /TIMEOUT/i.test(lastError)
-            ? 'Пропущен: карточка слишком долго считалась, нажмите анализ ещё раз'
-            : 'Авто-оценка: сбой анализа',
-          activeDaysThisMonth: 0,
+            ? 'Карточка долго считалась — активность и KPI взяты из журнала CRM'
+            : 'Сбой анализа — активность и KPI взяты из журнала CRM',
+          activeDaysThisMonth: calculateActiveDays(hist),
           updatedAt: FieldValue.serverTimestamp(),
         })
         processed += 1

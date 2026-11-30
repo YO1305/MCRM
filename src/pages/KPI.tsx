@@ -62,7 +62,7 @@ function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory }
 type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant'
 
 export function KPI() {
-  const { user, isAdmin } = useAuth()
+  const { user, isAdmin, canWrite } = useAuth()
   const { users } = useUsers(true)
   const { clients } = useClients()
   const [month, setMonth] = useState(getPayrollMonth())
@@ -79,7 +79,7 @@ export function KPI() {
       <div>
         <h1 className="text-2xl font-bold text-text">KPI отдела маркетинга</h1>
         <p className="mt-1 text-sm text-muted">
-          Пароль уже введён на эту сессию. Раздел виден только начальнику и админу.
+          Пароль уже введён на эту сессию. Раздел виден начальнику, админу и наблюдателю.
         </p>
       </div>
       <select
@@ -130,7 +130,8 @@ export function KPI() {
           clients={clients}
           adminId={user?.id || ''}
           adminName={user?.name || ''}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && canWrite}
+          canWrite={canWrite}
         />
       )}
     </div>
@@ -147,6 +148,7 @@ function KpiPayrollPage({
   adminId,
   adminName,
   isAdmin,
+  canWrite,
 }: {
   month: string
   setMonth: (v: string) => void
@@ -157,6 +159,7 @@ function KpiPayrollPage({
   adminId: string
   adminName: string
   isAdmin: boolean
+  canWrite: boolean
 }) {
   const tpl = KPI_ROLE_TEMPLATES[role]
   const manager = useMemo(() => findPayrollManager(users, role), [users, role])
@@ -503,7 +506,7 @@ function KpiPayrollPage({
             <Button
               type="button"
               size="sm"
-              disabled={recounting || approved}
+              disabled={recounting || approved || !canWrite}
               onClick={() => {
                 setRecountMsg('')
                 setRecounting(true)

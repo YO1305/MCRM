@@ -28,6 +28,10 @@ interface AuthContextType {
   isAdmin: boolean
   /** True if the real login is admin — for cabinet switcher. */
   isRealAdmin: boolean
+  isHead: boolean
+  isViewer: boolean
+  /** False for наблюдатель — только просмотр. */
+  canWrite: boolean
   setViewAsUser: (employee: User | null) => void
   signIn: (email: string, password: string) => Promise<void>
   signOut: () => Promise<void>
@@ -96,8 +100,11 @@ function normalizeProfile(firebaseUser: FirebaseUser, profile: User): User {
     id: firebaseUser.uid,
     name: profile.name || firebaseUser.displayName || firebaseUser.email || 'Пользователь',
     email: profile.email || firebaseUser.email || '',
-    role: profile.role === 'admin' ? 'admin' : 'employee',
-    position: profile.position || 'assistant',
+    role:
+      profile.role === 'admin' || profile.role === 'head' || profile.role === 'viewer'
+        ? profile.role
+        : 'employee',
+    position: profile.position || (profile.role === 'viewer' ? 'viewer' : profile.role === 'head' ? 'head' : 'assistant'),
     isActive: profile.isActive !== false,
     enabledSections: Array.isArray(profile.enabledSections) ? profile.enabledSections : null,
   }
@@ -293,6 +300,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isRealAdmin = realUser?.role === 'admin'
   const effectiveUser = isRealAdmin && viewAsUser ? viewAsUser : realUser
   const isAdmin = effectiveUser?.role === 'admin'
+  const isHead =
+    effectiveUser?.role === 'head' || effectiveUser?.position === 'head'
+  const isViewer =
+    effectiveUser?.role === 'viewer' || effectiveUser?.position === 'viewer'
+  const canWrite = Boolean(effectiveUser) && !isViewer
 
   const value = useMemo(
     () => ({
@@ -302,6 +314,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       isAdmin,
       isRealAdmin: !!isRealAdmin,
+      isHead: !!isHead,
+      isViewer: !!isViewer,
+      canWrite,
       setViewAsUser,
       signIn,
       signOut,
@@ -313,6 +328,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       isAdmin,
       isRealAdmin,
+      isHead,
+      isViewer,
+      canWrite,
       setViewAsUser,
       signIn,
       signOut,

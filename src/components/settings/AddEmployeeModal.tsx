@@ -9,6 +9,7 @@ import {
   type AppSection,
 } from '@/constants/access'
 import { POSITION_LABELS } from '@/constants/positions'
+import { ROLE_HINTS, ROLE_LABELS, positionForRole } from '@/constants/roles'
 import { adminCreateUser } from '@/firebase/callable'
 import type { Position, Role } from '@/types/user.types'
 
@@ -21,6 +22,9 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
   const [name, setName] = useState('')
   const [position, setPosition] = useState<Position>('leads_manager_2')
   const [role, setRole] = useState<Role>('employee')
+  const jobPositions = (Object.keys(POSITION_LABELS) as Position[]).filter(
+    (key) => key !== 'viewer',
+  )
   const [withLogin, setWithLogin] = useState(true)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -36,6 +40,17 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
     if (!useCustomMenu) {
       setSections(defaultConfigurableSections(next))
     }
+  }
+
+  function applyRole(next: Role) {
+    setRole(next)
+    const nextPos = positionForRole(next, position === 'viewer' ? 'leads_manager_2' : position)
+    setPosition(nextPos)
+    const menuPos = next === 'viewer' ? 'viewer' : next === 'head' ? 'head' : nextPos
+    if (!useCustomMenu || next === 'viewer' || next === 'head') {
+      setSections(defaultConfigurableSections(menuPos))
+    }
+    if (next === 'viewer') setUseCustomMenu(true)
   }
 
   function toggleSection(section: AppSection) {
@@ -71,7 +86,7 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
     try {
       const result = await adminCreateUser({
         name: name.trim(),
-        position,
+        position: positionForRole(role, position),
         role,
         withLogin,
         email: email.trim() || undefined,
@@ -113,7 +128,7 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
           <div>
             <h2 className="text-lg font-bold text-text">Добавить в команду</h2>
             <p className="text-xs text-muted">
-              Имя, должность, вход (по желанию) и доступ к разделам
+              Сотрудник, глава отдела, наблюдатель (только смотрит) или администратор
             </p>
           </div>
           <button
@@ -135,7 +150,23 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
             required
           />
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-sm font-medium text-text">Тип доступа *</label>
+            <select
+              value={role}
+              onChange={(e) => applyRole(e.target.value as Role)}
+              className="rounded-lg border border-gray-200 bg-surface px-3 py-2.5 text-sm outline-none focus:border-secondary"
+            >
+              {(['employee', 'head', 'viewer', 'admin'] as const).map((key) => (
+                <option key={key} value={key}>
+                  {ROLE_LABELS[key]}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-muted">{ROLE_HINTS[role]}</p>
+          </div>
+
+          {role === 'employee' || role === 'admin' ? (
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-medium text-text">Должность</label>
               <select
@@ -143,25 +174,14 @@ export function AddEmployeeModal({ onClose, onCreated }: AddEmployeeModalProps) 
                 onChange={(e) => applyPosition(e.target.value as Position)}
                 className="rounded-lg border border-gray-200 bg-surface px-3 py-2.5 text-sm outline-none focus:border-secondary"
               >
-                {(Object.keys(POSITION_LABELS) as Position[]).map((key) => (
+                {jobPositions.map((key) => (
                   <option key={key} value={key}>
                     {POSITION_LABELS[key]}
                   </option>
                 ))}
               </select>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium text-text">Роль</label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as Role)}
-                className="rounded-lg border border-gray-200 bg-surface px-3 py-2.5 text-sm outline-none focus:border-secondary"
-              >
-                <option value="employee">Сотрудник</option>
-                <option value="admin">Администратор</option>
-              </select>
-            </div>
-          </div>
+          ) : null}
 
           <section className="space-y-3 rounded-xl border border-secondary/25 bg-secondary/5 p-3">
             <label className="flex items-start gap-2 text-sm text-text">

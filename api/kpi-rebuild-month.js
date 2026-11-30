@@ -30,7 +30,7 @@ async function assertCaller(req) {
   const decoded = await admin.auth().verifyIdToken(bearer)
   const callerSnap = await admin.firestore().collection('users').doc(decoded.uid).get()
   const data = callerSnap.exists ? callerSnap.data() || {} : {}
-  if (data.role !== 'admin' && data.position !== 'head') {
+  if (data.role !== 'admin' && data.role !== 'head' && data.position !== 'head') {
     const err = new Error('Только администратор или начальник')
     err.status = 403
     throw err

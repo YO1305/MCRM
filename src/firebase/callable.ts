@@ -102,7 +102,12 @@ export async function adminCreateUser(input: CreateUserInput): Promise<CreateUse
   const name = input.name.trim()
   if (!name) throw new Error('Укажите имя')
 
-  const role: Role = input.role === 'admin' ? 'admin' : 'employee'
+  const role: Role =
+    input.role === 'admin' || input.role === 'head' || input.role === 'viewer'
+      ? input.role
+      : 'employee'
+  const position =
+    role === 'head' ? 'head' : role === 'viewer' ? 'viewer' : input.position
   let userId = ''
   let email = ''
   let hasLogin = false
@@ -158,7 +163,7 @@ export async function adminCreateUser(input: CreateUserInput): Promise<CreateUse
     name,
     email,
     role,
-    position: input.position,
+    position,
     isActive: true,
     hasLogin,
     createdAt: serverTimestamp(),

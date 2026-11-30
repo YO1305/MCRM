@@ -1,5 +1,11 @@
 const { FieldValue } = require('firebase-admin/firestore')
-const { evaluateKpiLead, historyForKpiClock, isPauseText, kpiClockStart } = require('./kpiLeadSteps')
+const {
+  evaluateKpiLead,
+  hasCrmWork,
+  historyForKpiClock,
+  isPauseText,
+  kpiClockStart,
+} = require('./kpiLeadSteps')
 
 const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
 const DEFAULT_MIN_MOMENTS = 3
@@ -32,6 +38,65 @@ function leadCategories(client) {
     return client.categories.filter(Boolean)
   }
   return client.category ? [client.category] : ['fabric']
+}
+
+function previousYearMonth(month) {
+  const [y, m] = String(month).split('-').map(Number)
+  const d = new Date(y, (m || 1) - 2, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function entryMonth(entry) {
+  const date = String(entry?.date || '')
+  if (date.length >= 7) return date.slice(0, 7)
+  return ''
+}
+
+function workedInMonth(history, month) {
+  return (history || []).some((e) => {
+    const m = entryMonth(e)
+    if (m && m !== month) return false
+    if (!m) return false
+    return hasCrmWork([e])
+  })
+}
+
+async function loadClientHistory(db, clientId) {
+  let snap
+  try {
+    snap = await db
+      .collection('client_history')
+      .where('clientId', '==', clientId)
+      .orderBy('createdAt', 'desc')
+      .limit(120)
+      .get()
+  } catch {
+    snap = await db.collection('client_history').where('clientId', '==', clientId).limit(120).get()
+  }
+  return snap.docs.map((d) => {
+    const data = d.data() || {}
+    let date = ''
+    const createdAt = data.createdAt
+    if (typeof createdAt === 'string' && createdAt.length >= 10) date = createdAt.slice(0, 10)
+    else if (createdAt && typeof createdAt.toDate === 'function') {
+      try {
+        date = createdAt.toDate().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
+      } catch {
+        date = ''
+      }
+    } else {
+      const seconds = createdAt?.seconds || createdAt?._seconds
+      if (typeof seconds === 'number') {
+        date = new Date(seconds * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
+      }
+    }
+    return {
+      date,
+      type: data.type || '',
+      text: data.text || '',
+      createdAt,
+    }
+  })
 }
 
 function scoreFromHistory(client, history, minMoments, month) {
@@ -198,18 +263,81 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, opti
   }
 
   const parsed = scoreFromHistory(client, history || [], minMoments, month)
+  const worked = workedInMonth(history || [], month)
+  const prevMonth = previousYearMonth(month)
+  const prevLog = await findMonthLog(db, client.id, prevMonth)
+
+  let qualifies = Boolean(parsed.qualifies && worked)
+  let reason = parsed.reason
+  let moments = parsed.significantMoments
+  let source = 'journal_steps'
+
+  if (!qualifies && worked && months <= 3) {
+    qualifies = true
+    source = 'month_work'
+    moments = Math.max(1, Number(parsed.significantMoments) || 0)
+    reason = `Засчитан: ${months}-й месяц работы, в ${month} есть записи в истории CRM.`
+  } else if (!qualifies && prevLog && months <= 3) {
+    qualifies = true
+    source = 'carry'
+    const prevMoments = Number(prevLog.data()?.significantMoments) || 0
+    moments = Math.max(1, prevMoments, Number(parsed.significantMoments) || 0)
+    reason = `Засчитан: лид уже был в KPI за ${prevMonth}, сейчас ${months}-й месяц ведения.`
+  } else if (!qualifies && !worked && !prevLog) {
+    reason = parsed.reason || `Нет работы в ${month} и не было в KPI прошлого месяца.`
+  }
+
   await updateClientKpi(db, client.id, {
-    kpiQualified: parsed.qualifies,
+    kpiQualified: qualifies,
     kpiQualifiedMonth: month,
-    kpiSignificantMoments: parsed.significantMoments,
-    kpiQualificationReason: parsed.reason,
+    kpiSignificantMoments: moments,
+    kpiQualificationReason: reason,
   })
-  if (parsed.qualifies) {
-    await writeKpiLeadLog(db, client, parsed.significantMoments, month, months)
+  if (qualifies) {
+    await writeKpiLeadLog(db, client, moments, month, months, source)
   } else if ((history || []).length > 0) {
     await deleteMonthLog(db, client.id, month)
   }
-  return { ...parsed, activeMonthsCount: months }
+  return { qualifies, reason, significantMoments: moments, source, activeMonthsCount: months }
+}
+
+async function rebuildKpiMonth(db, month, options = {}) {
+  const config = {
+    minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
+  }
+  const snap = await db.collection('clients').get()
+  const start = Number(options.offset) || 0
+  const max = Number(options.maxClients) || 60
+  const docs = snap.docs.slice(start, start + max)
+  let processed = 0
+  let wrote = 0
+  for (const docSnap of docs) {
+    const client = { id: docSnap.id, ...docSnap.data() }
+    let history = []
+    try {
+      history = await loadClientHistory(db, client.id)
+    } catch (err) {
+      console.error(`history load failed for ${client.id}`, err)
+    }
+    try {
+      const result = await qualifyLeadForKpi(db, null, client, history, config, month, options)
+      processed += 1
+      if (result.qualifies) wrote += 1
+    } catch (err) {
+      console.error(`KPI rebuild failed for ${client.id}`, err)
+      processed += 1
+    }
+  }
+  const remaining = Math.max(0, snap.size - start - docs.length)
+  return {
+    ok: true,
+    month,
+    processed,
+    wrote,
+    remaining,
+    offset: start + docs.length,
+    total: snap.size,
+  }
 }
 
 async function testKpiQualification(_db, _groq, client, history, config, month) {
@@ -231,4 +359,5 @@ module.exports = {
   qualifyLeadForKpi,
   testKpiQualification,
   resolveActiveMonths,
+  rebuildKpiMonth,
 }

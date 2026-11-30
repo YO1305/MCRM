@@ -94,6 +94,10 @@ function countKpiLeadSteps(entries) {
   return (entries || []).filter((e) => classifyLeadHistoryEntry(e).kpiCounted).length
 }
 
+function hasCrmWork(entries) {
+  return (entries || []).some((e) => classifyLeadHistoryEntry(e).countsAsWork)
+}
+
 function entryDay(entry) {
   if (typeof entry?.date === 'string' && entry.date.length >= 10) return entry.date.slice(0, 10)
   const raw = entry?.createdAt
@@ -172,13 +176,8 @@ function evaluateKpiLead(entries, minMoments, month) {
   if (n < minMoments) parts.push(`содержательных шагов ${n} из ${minMoments}`)
   if (days < 2) parts.push(`дней с работой ${days} из 2`)
   if (types < 2) parts.push(`видов работы ${types} из 2`)
-  if (abandoned) {
-    parts.push(
-      `после последней работы ${lastKpiDay} тишина ${silenceDays} дн. до ${cutoff} — лид заброшен, в KPI не идёт`,
-    )
-  }
 
-  const qualifies = n >= minMoments && days >= 2 && types >= 2 && !abandoned
+  const qualifies = n >= minMoments && days >= 2 && types >= 2
   const reason = qualifies
     ? `Засчитан: ${n} шагов за ${days} дн., ${types} вида работы. Последняя работа ${lastKpiDay}, тишины ${silenceDays} дн. — лид не заброшен.`
     : `Не засчитан: ${parts.join('; ')}. Нужно вести клиента до конца месяца, а не отправить КП и пропасть.`
@@ -243,6 +242,7 @@ module.exports = {
   countKpiLeadSteps,
   describeKpiSteps,
   evaluateKpiLead,
+  hasCrmWork,
   historyForKpiClock,
   isPauseText,
   kpiClockStart,

@@ -261,8 +261,9 @@ export async function rebuildKpiMonthNow(input: {
   remaining: number
   offset: number
   total?: number
+  paused?: boolean
 }> {
-  return adminApi('/api/kpi-rebuild-month', input)
+  return enqueueSerial(() => adminApi('/api/kpi-rebuild-month', input), 900)
 }
 
 export async function rebuildKpiMonthUntilDone(input: {
@@ -280,34 +281,41 @@ export async function rebuildKpiMonthUntilDone(input: {
   let wrote = 0
   let remaining = 1
   let month = input.month
-  let maxClients = 8
+  let maxClients = 4
   let timeouts = 0
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 50; i += 1) {
     try {
       const result = await rebuildKpiMonthNow({ month: input.month, offset, maxClients })
       processed += Number(result.processed) || 0
       wrote += Number(result.wrote) || 0
       remaining = Number(result.remaining) || 0
-      offset = Number(result.offset) || offset + maxClients
+      const nextOffset = Number(result.offset)
+      offset = Number.isFinite(nextOffset) ? nextOffset : offset + (Number(result.processed) || 0)
       month = result.month || month
       timeouts = 0
       input.onProgress?.({ processed, wrote, remaining, month })
       if (remaining <= 0) {
         return { ok: true, month, processed, wrote, remaining: 0 }
       }
+      if (result.paused) {
+        await new Promise((r) => setTimeout(r, 2500))
+      }
     } catch (err) {
       const code = String((err as { code?: string })?.code || '')
       const msg = err instanceof Error ? err.message : ''
-      const retryable = /504|502|503|не успел|RESOURCE_EXHAUSTED|Quota/i.test(`${code} ${msg}`)
-      if (!retryable || timeouts >= 6) throw err
+      const retryable = /504|502|503|500|не успел|RESOURCE_EXHAUSTED|Quota|занят/i.test(
+        `${code} ${msg}`,
+      )
+      if (!retryable || timeouts >= 10) throw err
       timeouts += 1
-      maxClients = Math.max(3, Math.floor(maxClients / 2))
+      maxClients = 2
       input.onProgress?.({
         processed,
         wrote,
         remaining: Math.max(remaining, 1),
         month,
       })
+      await new Promise((r) => setTimeout(r, 2500 * timeouts))
     }
   }
   return { ok: true, month, processed, wrote, remaining }

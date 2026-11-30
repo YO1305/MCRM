@@ -59,13 +59,25 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Укажите месяц YYYY-MM' })
     }
     const db = admin.firestore()
-    const asked = Number(body.maxClients) || 8
+    const asked = Number(body.maxClients) || 4
     const result = await rebuildKpiMonth(db, month, {
-      maxClients: Math.min(8, Math.max(1, asked)),
+      maxClients: Math.min(4, Math.max(1, asked)),
       offset: Number(body.offset) || 0,
     })
     return res.status(200).json(result)
   } catch (err) {
+    if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err))) {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
+      return res.status(200).json({
+        ok: true,
+        paused: true,
+        month: String(body.month || ''),
+        processed: 0,
+        wrote: 0,
+        remaining: 1,
+        offset: Number(body.offset) || 0,
+      })
+    }
     const status = err.status || 500
     return res.status(status).json({ error: err.message || 'Ошибка пересчёта KPI' })
   }

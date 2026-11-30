@@ -530,9 +530,11 @@ function KpiPayrollPage({
                   .catch((e) => {
                     const msg = e instanceof Error ? e.message : 'Не удалось пересчитать KPI'
                     setRecountMsg(
-                      /не успел|504|502|503/i.test(msg)
-                        ? `${msg}. Нажмите «Пересчитать» ещё раз — продолжит меньшими пачками.`
-                        : msg,
+                      /Quota|RESOURCE_EXHAUSTED|занят/i.test(msg)
+                        ? 'База занята (лимит Firestore). Подождите 1–2 минуты и нажмите «Пересчитать» ещё раз — продолжит с того же места.'
+                        : /не успел|504|502|503/i.test(msg)
+                          ? `${msg}. Нажмите «Пересчитать» ещё раз — продолжит меньшими пачками.`
+                          : msg,
                     )
                   })
                   .finally(() => setRecounting(false))

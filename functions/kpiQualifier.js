@@ -23,6 +23,28 @@ const DEFAULT_KPI_PROMPT = `Отбор KPI считает программа, н
 3) Сделка в 1-м месяце = сразу.
 4) «Написала» без сути не шаг.`
 
+function isQuotaError(err) {
+  return /RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err || ''))
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function withQuotaRetry(fn, tries = 5) {
+  let last
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      return await fn()
+    } catch (err) {
+      last = err
+      if (!isQuotaError(err)) throw err
+      await sleep(800 * (i + 1) + Math.floor(Math.random() * 400))
+    }
+  }
+  throw last
+}
+
 function resolveActiveMonths(client, month, history) {
   const clock = kpiClockStart(client, history || [])
   const raw = clock || client.openedDate || client.openedMonth || ''
@@ -37,14 +59,19 @@ function resolveActiveMonths(client, month, history) {
 async function loadClientHistory(db, clientId) {
   let snap
   try {
-    snap = await db
-      .collection('client_history')
-      .where('clientId', '==', clientId)
-      .orderBy('createdAt', 'desc')
-      .limit(80)
-      .get()
-  } catch {
-    snap = await db.collection('client_history').where('clientId', '==', clientId).limit(80).get()
+    snap = await withQuotaRetry(() =>
+      db
+        .collection('client_history')
+        .where('clientId', '==', clientId)
+        .orderBy('createdAt', 'desc')
+        .limit(80)
+        .get(),
+    )
+  } catch (err) {
+    if (isQuotaError(err)) throw err
+    snap = await withQuotaRetry(() =>
+      db.collection('client_history').where('clientId', '==', clientId).limit(80).get(),
+    )
   }
   return snap.docs.map((d) => {
     const data = d.data() || {}
@@ -84,40 +111,57 @@ function kpiLogId(clientId, month) {
 }
 
 async function findMonthLog(db, clientId, month) {
-  const named = await db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get()
+  const named = await withQuotaRetry(() =>
+    db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get(),
+  )
   if (named.exists) return named
   try {
-    const snap = await db
-      .collection('kpi_lead_log')
-      .where('clientId', '==', clientId)
-      .where('month', '==', month)
-      .limit(1)
-      .get()
+    const snap = await withQuotaRetry(() =>
+      db
+        .collection('kpi_lead_log')
+        .where('clientId', '==', clientId)
+        .where('month', '==', month)
+        .limit(1)
+        .get(),
+    )
     return snap.empty ? null : snap.docs[0]
-  } catch {
+  } catch (err) {
+    if (isQuotaError(err)) throw err
     return null
   }
 }
 
-async function updateClientKpi(db, clientId, fields) {
-  await db.collection('clients').doc(clientId).update({
-    ...fields,
-    kpiQualifiedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  })
+async function updateClientKpi(db, client, fields) {
+  const same =
+    client.kpiQualified === fields.kpiQualified &&
+    client.kpiQualifiedMonth === fields.kpiQualifiedMonth &&
+    String(client.kpiQualificationReason || '') === String(fields.kpiQualificationReason || '') &&
+    Number(client.kpiSignificantMoments) === Number(fields.kpiSignificantMoments)
+  if (same && fields.kpiManualIncluded == null) return
+  await withQuotaRetry(() =>
+    db.collection('clients').doc(client.id).update({
+      ...fields,
+      kpiQualifiedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    }),
+  )
 }
 
 async function deleteMonthLog(db, clientId, month, options = {}) {
   const refs = new Map()
-  const named = await db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get()
+  const named = await withQuotaRetry(() =>
+    db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get(),
+  )
   if (named.exists) refs.set(named.id, named)
   try {
-    const snap = await db
-      .collection('kpi_lead_log')
-      .where('clientId', '==', clientId)
-      .where('month', '==', month)
-      .limit(20)
-      .get()
+    const snap = await withQuotaRetry(() =>
+      db
+        .collection('kpi_lead_log')
+        .where('clientId', '==', clientId)
+        .where('month', '==', month)
+        .limit(20)
+        .get(),
+    )
     snap.docs.forEach((doc) => refs.set(doc.id, doc))
   } catch {
     /* named doc is enough */
@@ -125,17 +169,26 @@ async function deleteMonthLog(db, clientId, month, options = {}) {
   for (const existing of refs.values()) {
     const data = existing.data() || {}
     if (!options.force && data.source === 'admin') continue
-    await existing.ref.delete()
+    await withQuotaRetry(() => existing.ref.delete())
   }
 }
 
 async function writeKpiLeadLog(db, client, significantMoments, month, activeMonthsCount, source = 'journal_steps') {
   const existing = await findMonthLog(db, client.id, month)
+  const cats = leadCategories(client)
   if (existing && existing.exists) {
     const data = existing.data() || {}
     if (data.source === 'admin' && source !== 'admin') return { wrote: false }
+    const sameCats = JSON.stringify(data.categories || []) === JSON.stringify(cats)
+    if (
+      sameCats &&
+      data.source === source &&
+      Number(data.significantMoments) === Number(significantMoments) &&
+      data.assignedTo === (client.assignedTo || '')
+    ) {
+      return { wrote: false }
+    }
   }
-  const cats = leadCategories(client)
   const payload = {
     clientId: client.id,
     clientName: client.name || '',
@@ -156,7 +209,7 @@ async function writeKpiLeadLog(db, client, significantMoments, month, activeMont
     existing && existing.ref
       ? existing.ref
       : db.collection('kpi_lead_log').doc(kpiLogId(client.id, month))
-  await ref.set(payload, { merge: true })
+  await withQuotaRetry(() => ref.set(payload, { merge: true }))
   return { wrote: true }
 }
 
@@ -170,7 +223,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
 
   if (client.kpiManualMonth === month && client.kpiManualIncluded === false) {
     await deleteMonthLog(db, client.id, month, { force: true })
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
@@ -183,7 +236,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
 
   if (client.kpiManualMonth === month && client.kpiManualIncluded === true) {
     const moments = Number(client.kpiSignificantMoments) || minMoments
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: true,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: moments,
@@ -197,7 +250,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
 
   if (isPauseText(client.waitStatus)) {
     await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: 0,
@@ -209,7 +262,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
 
   if (months > 3) {
     await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
@@ -219,7 +272,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
   }
 
   if (client.stage === 'deal' && months === 1) {
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: true,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: 999,
@@ -231,7 +284,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
 
   if (FINAL_STAGES.has(client.stage)) {
     await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client.id, {
+    await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
@@ -246,7 +299,7 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, _opt
   const moments = parsed.significantMoments
   const source = 'journal_steps'
 
-  await updateClientKpi(db, client.id, {
+  await updateClientKpi(db, client, {
     kpiQualified: qualifies,
     kpiQualifiedMonth: month,
     kpiSignificantMoments: moments,
@@ -264,18 +317,23 @@ async function rebuildKpiMonth(db, month, options = {}) {
   const config = {
     minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
   }
-  const snap = await db.collection('clients').get()
+  const snap = await withQuotaRetry(() => db.collection('clients').get())
   const start = Number(options.offset) || 0
-  const max = Number(options.maxClients) || 60
+  const max = Number(options.maxClients) || 4
   const docs = snap.docs.slice(start, start + max)
   let processed = 0
   let wrote = 0
+  let stoppedEarly = false
   for (const docSnap of docs) {
     const client = { id: docSnap.id, ...docSnap.data() }
     let history = []
     try {
       history = await loadClientHistory(db, client.id)
     } catch (err) {
+      if (isQuotaError(err)) {
+        stoppedEarly = true
+        break
+      }
       console.error(`history load failed for ${client.id}`, err)
     }
     try {
@@ -283,19 +341,25 @@ async function rebuildKpiMonth(db, month, options = {}) {
       processed += 1
       if (result.qualifies) wrote += 1
     } catch (err) {
+      if (isQuotaError(err)) {
+        stoppedEarly = true
+        break
+      }
       console.error(`KPI rebuild failed for ${client.id}`, err)
       processed += 1
     }
+    await sleep(450)
   }
-  const remaining = Math.max(0, snap.size - start - docs.length)
+  const remaining = Math.max(0, snap.size - start - processed)
   return {
     ok: true,
     month,
     processed,
     wrote,
     remaining,
-    offset: start + docs.length,
+    offset: start + processed,
     total: snap.size,
+    paused: stoppedEarly,
   }
 }
 

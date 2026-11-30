@@ -7,7 +7,7 @@ import type { KpiLeadLog, LeadCategory } from '@/types/kpiLead.types'
 import {
   classifyLeadHistoryEntry,
   evaluateKpiLead,
-  historyForKpiClock,
+  historyForKpiMonth,
 } from '@/utils/kpiLeadSteps'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
 
@@ -193,7 +193,7 @@ export async function exportKpiLeadsExcel(opts: {
     opts.leads.map(async (lead, index) => {
       const client = byId.get(lead.clientId)
       const history = lead.clientId ? await loadHistory(lead.clientId) : []
-      const clock = client ? historyForKpiClock(client, history) : history
+      const clock = client ? historyForKpiMonth(client, history, opts.month) : history
       const score = evaluateKpiLead(clock, 3, opts.month)
       const monthLines = history.filter((e) => {
         const day = entryDay(e)

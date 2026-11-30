@@ -3,6 +3,7 @@ const STRONG_TYPES = new Set(['call', 'visit', 'samples_sent', 'stage_change', '
 const SUBSTANCE_RE =
   /кп|коммерческ|прайс|каталог|образц|тз|техническ|спецификац|договор|сч[её]т|инвойс|артикул|созвон|звонок|визит|выкрас|плотн|ширин|отправ|предложени/i
 const STRONG_TEXT_RE = /кп|коммерческ|прайс|образц|тз|договор|созвон|звонок|визит/i
+const ABANDONED_SILENCE_DAYS = 10
 
 const STEP_TYPE_LABELS = {
   note: 'комментарий по клиенту',
@@ -98,27 +99,27 @@ function hasCrmWork(entries) {
   return (entries || []).some((e) => classifyLeadHistoryEntry(e).countsAsWork)
 }
 
+function tashkentDay(d) {
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
+}
+
 function entryDay(entry) {
   if (typeof entry?.date === 'string' && entry.date.length >= 10) return entry.date.slice(0, 10)
   const raw = entry?.createdAt
   if (typeof raw === 'string' && raw.length >= 10) return raw.slice(0, 10)
   if (raw && typeof raw.toDate === 'function') {
     try {
-      const d = raw.toDate()
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      return tashkentDay(raw.toDate())
     } catch {
       /* ignore */
     }
   }
   const seconds = raw?.seconds ?? raw?._seconds
   if (typeof seconds === 'number') {
-    const d = new Date(seconds * 1000)
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    return tashkentDay(new Date(seconds * 1000))
   }
   return ''
 }
-
-const ABANDONED_SILENCE_DAYS = 14
 
 function monthCutoffDay(month, today) {
   today = today || new Date()
@@ -126,7 +127,7 @@ function monthCutoffDay(month, today) {
   const [y, m] = month.split('-').map(Number)
   const last = new Date(y, m, 0)
   const end = `${y}-${String(m).padStart(2, '0')}-${String(last.getDate()).padStart(2, '0')}`
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  const todayStr = tashkentDay(today)
   if (todayStr.startsWith(month) && todayStr < end) return todayStr
   return end
 }
@@ -176,11 +177,14 @@ function evaluateKpiLead(entries, minMoments, month) {
   if (n < minMoments) parts.push(`содержательных шагов ${n} из ${minMoments}`)
   if (days < 2) parts.push(`дней с работой ${days} из 2`)
   if (types < 2) parts.push(`видов работы ${types} из 2`)
+  if (abandoned) {
+    parts.push(`тишина ${silenceDays} дн. после последней работы (лимит ${ABANDONED_SILENCE_DAYS})`)
+  }
 
-  const qualifies = n >= minMoments && days >= 2 && types >= 2
+  const qualifies = n >= minMoments && days >= 2 && types >= 2 && !abandoned
   const reason = qualifies
-    ? `Засчитан: ${n} шагов за ${days} дн., ${types} вида работы. Последняя работа ${lastKpiDay}, тишины ${silenceDays} дн. — лид не заброшен.`
-    : `Не засчитан: ${parts.join('; ')}. Нужно вести клиента до конца месяца, а не отправить КП и пропасть.`
+    ? `KPI-лид: ${n} шагов за ${days} дн., ${types} вида работы. Последняя работа ${lastKpiDay}, тишины ${silenceDays} дн.`
+    : `Не KPI-лид: ${parts.join('; ') || 'нет содержательных шагов'}. Активный клиент (есть запись в истории) сам по себе в зарплату не идёт.`
 
   return {
     significantMoments: n,
@@ -237,13 +241,23 @@ function historyForKpiClock(client, history) {
   })
 }
 
+function historyForKpiMonth(client, history, month) {
+  return historyForKpiClock(client, history).filter((e) => {
+    const day = entryDay(e)
+    return day.length >= 10 && day.startsWith(month)
+  })
+}
+
 module.exports = {
+  ABANDONED_SILENCE_DAYS,
   classifyLeadHistoryEntry,
   countKpiLeadSteps,
   describeKpiSteps,
+  entryDay,
   evaluateKpiLead,
   hasCrmWork,
   historyForKpiClock,
+  historyForKpiMonth,
   isPauseText,
   kpiClockStart,
 }

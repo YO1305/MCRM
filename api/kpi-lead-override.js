@@ -13,12 +13,7 @@ function initAdmin() {
   })
 }
 
-function leadCategories(client) {
-  if (Array.isArray(client.categories) && client.categories.length) {
-    return client.categories.filter(Boolean)
-  }
-  return client.category ? [client.category] : ['fabric']
-}
+const { leadCategories } = require('../functions/kpiLeadCategories.js')
 
 function logDocId(clientId, month) {
   return `kl_${clientId}_${month}`

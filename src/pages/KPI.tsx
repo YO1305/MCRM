@@ -33,6 +33,7 @@ import { exportKpiLeadsExcel } from '@/utils/exportKpiLeadsExcel'
 import { getPayrollMonth } from '@/utils/dates'
 import { lockKpiMonthNow, rebuildKpiMonthUntilDone } from '@/firebase/callable'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
+import { monthWasRebuilt, notCountedReason } from '@/utils/kpiNotCountedReason'
 import { KPI_RULES_VERSION } from '@/utils/kpiLeadSteps'
 import { useKpiConfig, useKpiMonthLock, useKpiRebuildBusy } from '@/hooks/useKpiConfig'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
@@ -53,6 +54,18 @@ function formatMonthLabel(month: string) {
   return new Date(y, (m || 1) - 1, 1).toLocaleDateString('ru-RU', {
     month: 'long',
     year: 'numeric',
+  })
+}
+
+function formatOverrideAt(value: unknown): string {
+  const seconds = (value as { seconds?: number } | null)?.seconds
+  if (typeof seconds !== 'number') return ''
+  return new Date(seconds * 1000).toLocaleString('ru-RU', {
+    timeZone: 'Asia/Tashkent',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
   })
 }
 
@@ -244,6 +257,8 @@ function KpiPayrollPage({
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   }, [clients, manager, managerId, month, countedIds, tpl.nameHint])
+
+  const rebuilt = useMemo(() => monthWasRebuilt(clients, month), [clients, month])
 
   function patch(partial: Partial<KpiPayrollInputs>) {
     setDraft((prev) => ({ ...prev, ...partial }))
@@ -700,12 +715,12 @@ function KpiPayrollPage({
                             ? ' · сделка в 1-м месяце'
                             : ` · ${lead.significantMoments} шагов по лиду`
                           : ''}
-                        {lead.source === 'admin' ? ' · факт вручную' : ''}
-                        {stale ? ' · журнал устарел, пересчитайте' : ''}
+                        {lead.source === 'admin' ? ' · засчитан вручную' : ''}
+                        {stale && lead.source !== 'admin' ? ' · журнал устарел, пересчитайте' : ''}
                       </p>
                     </div>
                     <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                      засчитан
+                      {lead.source === 'admin' ? 'засчитан вручную' : 'засчитан'}
                     </span>
                     {isAdmin && client && (
                       <KpiOverrideButtons
@@ -720,7 +735,12 @@ function KpiPayrollPage({
                   </div>
                   <p className="mt-1 text-sm leading-relaxed text-text">{reason}</p>
                   {lead.source === 'admin' ? (
-                    <p className="text-xs text-amber-800">Факт введён вручную админом.</p>
+                    <p className="text-xs text-amber-800">
+                      Засчитан вручную
+                      {lead.overrideByName ? `: ${lead.overrideByName}` : ''}
+                      {formatOverrideAt(lead.overrideAt) ? `, ${formatOverrideAt(lead.overrideAt)}` : ''}.
+                      Пересчёт месяца его не снимает.
+                    </p>
                   ) : null}
                 </li>
               )
@@ -739,7 +759,9 @@ function KpiPayrollPage({
           <p className="text-sm text-muted">Нет незасчитанных лидов 1–3 месяца у этого менеджера.</p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {notCounted.map((c) => (
+            {notCounted.map((c) => {
+              const why = notCountedReason(c, month, rebuilt)
+              return (
               <li key={c.id} className="py-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <Link
@@ -749,7 +771,7 @@ function KpiPayrollPage({
                     {c.name}
                   </Link>
                   <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-                    не в факте
+                    {why.manual ? 'снят вручную' : 'не в факте'}
                   </span>
                   {isAdmin && (
                     <KpiOverrideButtons
@@ -761,15 +783,10 @@ function KpiPayrollPage({
                     />
                   )}
                 </div>
-                <p className="mt-1 text-sm leading-relaxed text-muted">
-                  {c.kpiQualifiedMonth === month && c.kpiQualificationReason
-                    ? c.kpiQualificationReason
-                    : c.kpiQualificationReason
-                      ? `${c.kpiQualificationReason} (оценка была за ${c.kpiQualifiedMonth || 'другой месяц'})`
-                      : 'Пока нет разбора за этот месяц. Нажмите «Пересчитать KPI за месяц».'}
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-muted">{why.text}</p>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </Card>

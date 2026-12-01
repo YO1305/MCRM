@@ -25,6 +25,7 @@ export interface KpiLeadLog {
   activeMonthsCount?: number
   source?: string
   overrideBy?: string | null
+  overrideByName?: string | null
   overrideAt?: unknown
   fixedAt: unknown
   stage: string

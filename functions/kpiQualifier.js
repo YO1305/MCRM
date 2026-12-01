@@ -441,6 +441,8 @@ async function applyOneResult(db, month, client, packed, config, ctx) {
     packed.skipped === 'admin_include' ||
     (client.kpiManualMonth === month && client.kpiManualIncluded === true)
   ) {
+    const hasAdminLog = (ctx?.knownLogs?.[client.id] || []).some((l) => l.source === 'admin')
+    if (hasAdminLog) return { wrote: 1, removed: 0 }
     await qualifyLeadForKpi(db, null, client, [], config, month, { ctx })
     return { wrote: 1, removed: 0 }
   }

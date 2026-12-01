@@ -56,17 +56,21 @@ async function adminApi<T>(path: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   })
 
-  const data = (await res.json().catch(() => ({}))) as T & {
-    error?: string
-    code?: string
+  const raw = await res.text().catch(() => '')
+  let data = {} as T & { error?: string; code?: string }
+  try {
+    data = (raw ? JSON.parse(raw) : {}) as typeof data
+  } catch {
+    data = {} as typeof data
   }
 
   if (!res.ok) {
     const timeout = res.status === 504 || res.status === 502 || res.status === 503
+    const snippet = raw && !raw.trim().startsWith('{') ? raw.trim().slice(0, 160) : ''
     const err = new Error(
       timeout
         ? 'Сервер не успел обработать пачку'
-        : data.error || `Ошибка ${res.status}`,
+        : data.error || (snippet ? `Ошибка ${res.status}: ${snippet}` : `Ошибка ${res.status}`),
     )
     ;(err as Error & { code?: string }).code = data.code || `http/${res.status}`
     throw err

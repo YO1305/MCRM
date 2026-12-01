@@ -578,7 +578,7 @@ function KpiPayrollPage({
                 })
                   .then((result) => {
                     setRecountMsg(
-                      `Готово. Засчитано ${result.wrote}, снято ${result.removed || 0}, ошибок ${result.errors || 0}. Ткань / ГП / Европа — в блоке 2.`,
+                      `Готово. Засчитано ${result.wrote}, снято ${result.removed || 0}, ошибок ${result.errors || 0}. Прочитано документов: ${result.readsTotal || 0}.`,
                     )
                   })
                   .catch((e) => {

@@ -4,7 +4,13 @@ import admin from 'firebase-admin'
 export const maxDuration = 60
 
 const require = createRequire(import.meta.url)
-const { rebuildKpiMonth, lockKpiMonth, monthIsLocked } = require('../functions/kpiQualifier.js')
+const {
+  rebuildKpiMonth,
+  lockKpiMonth,
+  monthIsLocked,
+  isQuotaError,
+  quotaErrorMessage,
+} = require('../functions/kpiQualifier.js')
 
 function initAdmin() {
   if (admin.apps.length) return admin.app()
@@ -82,12 +88,14 @@ export default async function handler(req, res) {
     })
     return res.status(200).json({ ...result, timings: { ...timings, ...(result.timings || {}) } })
   } catch (err) {
-    const status = err.status || (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err)) ? 429 : 500)
+    const quota = isQuotaError(err) || err.code === 'QUOTA_EXCEEDED'
+    const status = quota ? 429 : err.status || 500
     return res.status(status).json({
-      error: err.message || 'Ошибка пересчёта KPI',
-      code: err.code || '',
+      error: quota ? (err.code === 'QUOTA_EXCEEDED' ? err.message : quotaErrorMessage()) : err.message || 'Ошибка пересчёта KPI',
+      code: quota ? 'QUOTA_EXCEEDED' : err.code || '',
       runId: err.runId || undefined,
-      timings: { auth: timings.auth, total: Date.now() - timings.t0 },
+      reads: err.reads,
+      timings: { auth: timings.auth, total: Date.now() - timings.t0, reads: err.reads },
     })
   }
 }

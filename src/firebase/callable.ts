@@ -272,7 +272,9 @@ export async function rebuildKpiMonthNow(input: {
   remaining: number
   offset: number
   nextOffset?: number
-  applyOffset?: number
+  applied?: number
+  reads?: number
+  readsTotal?: number
   total?: number
   paused?: boolean
   runId?: string
@@ -292,6 +294,7 @@ export type RebuildProgress = {
   removed?: number
   errors?: number
   status?: string
+  readsTotal?: number
   timings?: Record<string, number | string>
 }
 
@@ -308,8 +311,10 @@ export async function rebuildKpiMonthUntilDone(input: {
   removed?: number
   errors?: number
   total?: number
+  readsTotal?: number
 }> {
   let offset = 0
+  let readsTotal = 0
   let processed = 0
   let wrote = 0
   let removed = 0
@@ -347,6 +352,7 @@ export async function rebuildKpiMonthUntilDone(input: {
     wrote = Number(result.wrote) || wrote
     removed = Number(result.removed) || removed
     errors = Number(result.errors) || errors
+    readsTotal = Number(result.readsTotal) || readsTotal
     remaining = Number(result.remaining) || 0
     month = result.month || month
     const next = Number(result.nextOffset)
@@ -360,12 +366,24 @@ export async function rebuildKpiMonthUntilDone(input: {
       removed,
       errors,
       status: result.status,
+      readsTotal,
       timings: result.timings,
     })
     if (result.status === 'done' || (remaining <= 0 && result.phase === 'done')) {
-      return { ok: true, month, processed, wrote, remaining: 0, removed, errors, total: result.total }
+      return {
+        ok: true,
+        month,
+        processed,
+        wrote,
+        remaining: 0,
+        removed,
+        errors,
+        total: result.total,
+        readsTotal,
+      }
     }
-    const mark = `${result.phase || ''}:${processed}:${result.applyOffset || 0}:${result.status || ''}`
+    const applied = (result as { applied?: number }).applied || 0
+    const mark = `${result.phase || ''}:${processed}:${applied}:${result.status || ''}`
     if (result.status === 'listed') {
       stall = 0
     } else if (mark === lastMark) {
@@ -379,7 +397,7 @@ export async function rebuildKpiMonthUntilDone(input: {
       throw new Error(`Пересчёт не продвигается. ${bits}`)
     }
   }
-  return { ok: true, month, processed, wrote, remaining, removed, errors }
+  return { ok: true, month, processed, wrote, remaining, removed, errors, readsTotal }
 }
 
 /** Keep calling until every open lead for the month is processed. */

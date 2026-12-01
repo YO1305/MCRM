@@ -1,14 +1,11 @@
-const { FieldValue } = require('firebase-admin/firestore')
+const { FieldValue, Timestamp } = require('firebase-admin/firestore')
 const {
-  evaluateKpiLead,
-  historyForKpiMonth,
+  evaluateLeadMonth,
+  KPI_RULES_VERSION,
+  DEFAULT_MIN_MOMENTS,
+  tashkentDay,
   isPauseText,
-  kpiClockStart,
-} = require('./kpiLeadSteps')
-const { leadCategories } = require('./kpiLeadCategories')
-
-const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
-const DEFAULT_MIN_MOMENTS = 3
+} = require('../shared/kpiRules.cjs')
 
 const DEFAULT_KPI_PROMPT = `Отбор KPI считает программа, не ИИ. Смотрит всю Историю за месяц, не один удачный день.
 
@@ -18,10 +15,10 @@ const DEFAULT_KPI_PROMPT = `Отбор KPI считает программа, н
    — 2 разных дня;
    — 2 разных вида работы;
    — лид не заброшен (нет 10+ дней тишины после последней работы);
-   — не на паузе. Сняли паузу — отсчёт с этого дня.
-   КП отправили, «ждём ответа», 10+ дней тишины — это не KPI-лид.
+   — не на паузе. Сняли паузу — дни паузы не считаются, месяц ведения от даты открытия.
 3) Сделка в 1-м месяце = сразу.
-4) «Написала» без сути не шаг.`
+4) «Написала» без сути не шаг.
+5) Несколько смен этапа в один день = 1 шаг. Откат этапа — не шаг.`
 
 function isQuotaError(err) {
   return /RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err || ''))
@@ -45,109 +42,52 @@ async function withQuotaRetry(fn, tries = 5) {
   throw last
 }
 
-function resolveActiveMonths(client, month, history) {
-  const clock = kpiClockStart(client, history || [])
-  const raw = clock || client.openedDate || client.openedMonth || ''
-  const openedMonth = String(raw).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(openedMonth) || !/^\d{4}-\d{2}$/.test(month)) return 1
-  const [oy, om] = openedMonth.split('-').map(Number)
-  const [ty, tm] = month.split('-').map(Number)
-  return Math.min(99, Math.max(1, (ty - oy) * 12 + (tm - om) + 1))
+function tashkentMonthUtcRange(month) {
+  const [y, m] = String(month).split('-').map(Number)
+  const start = new Date(Date.parse(`${month}-01T00:00:00+05:00`))
+  const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+  const end = new Date(Date.parse(`${nextMonth}-01T00:00:00+05:00`))
+  return { start: Timestamp.fromDate(start), end: Timestamp.fromDate(end) }
 }
 
-
-async function loadClientHistory(db, clientId) {
-  let snap
-  try {
-    snap = await withQuotaRetry(() =>
-      db
-        .collection('client_history')
-        .where('clientId', '==', clientId)
-        .orderBy('createdAt', 'desc')
-        .limit(80)
-        .get(),
-    )
-  } catch (err) {
-    if (isQuotaError(err)) throw err
-    snap = await withQuotaRetry(() =>
-      db.collection('client_history').where('clientId', '==', clientId).limit(80).get(),
-    )
+function mapHistoryDoc(doc) {
+  const data = doc.data() || {}
+  return {
+    date: tashkentDay(data.createdAt) || tashkentDay(data.date),
+    type: data.type || '',
+    text: data.text || '',
+    createdAt: data.createdAt,
+    fromStage: data.fromStage || null,
+    toStage: data.toStage || null,
   }
-  return snap.docs.map((d) => {
-    const data = d.data() || {}
-    let date = ''
-    const createdAt = data.createdAt
-    if (typeof createdAt === 'string' && createdAt.length >= 10) date = createdAt.slice(0, 10)
-    else if (createdAt && typeof createdAt.toDate === 'function') {
-      try {
-        date = createdAt.toDate().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-      } catch {
-        date = ''
-      }
-    } else {
-      const seconds = createdAt?.seconds || createdAt?._seconds
-      if (typeof seconds === 'number') {
-        date = new Date(seconds * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-      }
-    }
-    return {
-      date,
-      type: data.type || '',
-      text: data.text || '',
-      createdAt,
-    }
-  })
 }
 
-function scoreFromHistory(client, history, minMoments, month) {
-  if (isPauseText(client?.waitStatus)) {
-    return evaluateKpiLead([], minMoments, month)
+async function loadClientHistory(db, clientId, month) {
+  const { start, end } = tashkentMonthUtcRange(month)
+  const rows = []
+  let last = null
+  for (let page = 0; page < 20; page += 1) {
+    let query = db
+      .collection('client_history')
+      .where('clientId', '==', clientId)
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', end)
+      .orderBy('createdAt', 'asc')
+      .limit(200)
+    if (last) query = query.startAfter(last)
+    const snap = await withQuotaRetry(() => query.get())
+    snap.docs.forEach((d) => rows.push(mapHistoryDoc(d)))
+    if (snap.size < 200) return rows
+    last = snap.docs[snap.docs.length - 1]
   }
-  return evaluateKpiLead(historyForKpiMonth(client, history || [], month), minMoments, month)
+  return rows
 }
 
 function kpiLogId(clientId, month) {
   return `kl_${clientId}_${month}`
 }
 
-async function findMonthLog(db, clientId, month) {
-  const named = await withQuotaRetry(() =>
-    db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get(),
-  )
-  if (named.exists) return named
-  try {
-    const snap = await withQuotaRetry(() =>
-      db
-        .collection('kpi_lead_log')
-        .where('clientId', '==', clientId)
-        .where('month', '==', month)
-        .limit(1)
-        .get(),
-    )
-    return snap.empty ? null : snap.docs[0]
-  } catch (err) {
-    if (isQuotaError(err)) throw err
-    return null
-  }
-}
-
-async function updateClientKpi(db, client, fields) {
-  const same =
-    client.kpiQualified === fields.kpiQualified &&
-    client.kpiQualifiedMonth === fields.kpiQualifiedMonth &&
-    String(client.kpiQualificationReason || '') === String(fields.kpiQualificationReason || '') &&
-    Number(client.kpiSignificantMoments) === Number(fields.kpiSignificantMoments)
-  if (same && fields.kpiManualIncluded == null) return
-  await withQuotaRetry(() =>
-    db.collection('clients').doc(client.id).update({
-      ...fields,
-      kpiQualifiedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    }),
-  )
-}
-
-async function deleteMonthLog(db, clientId, month, options = {}) {
+async function findMonthLogs(db, clientId, month) {
   const refs = new Map()
   const named = await withQuotaRetry(() =>
     db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get(),
@@ -163,157 +103,164 @@ async function deleteMonthLog(db, clientId, month, options = {}) {
         .get(),
     )
     snap.docs.forEach((doc) => refs.set(doc.id, doc))
-  } catch {
-    /* named doc is enough */
+  } catch (err) {
+    if (isQuotaError(err)) throw err
   }
-  for (const existing of refs.values()) {
+  return [...refs.values()]
+}
+
+async function updateClientKpi(db, client, fields) {
+  const same =
+    client.kpiQualified === fields.kpiQualified &&
+    client.kpiQualifiedMonth === fields.kpiQualifiedMonth &&
+    String(client.kpiQualificationReason || '') === String(fields.kpiQualificationReason || '') &&
+    Number(client.kpiSignificantMoments) === Number(fields.kpiSignificantMoments) &&
+    Number(client.kpiRulesVersion) === Number(fields.kpiRulesVersion)
+  if (same && fields.kpiManualIncluded == null) return
+  await withQuotaRetry(() =>
+    db.collection('clients').doc(client.id).update({
+      ...fields,
+      kpiQualifiedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    }),
+  )
+}
+
+async function deleteMonthLog(db, clientId, month, options = {}) {
+  const logs = await findMonthLogs(db, clientId, month)
+  let removed = 0
+  for (const existing of logs) {
     const data = existing.data() || {}
     if (!options.force && data.source === 'admin') continue
     await withQuotaRetry(() => existing.ref.delete())
+    removed += 1
   }
+  return removed
 }
 
-async function writeKpiLeadLog(db, client, significantMoments, month, activeMonthsCount, source = 'journal_steps') {
-  const existing = await findMonthLog(db, client.id, month)
-  const cats = leadCategories(client)
-  if (existing && existing.exists) {
-    const data = existing.data() || {}
-    if (data.source === 'admin' && source !== 'admin') return { wrote: false }
-    const sameCats = JSON.stringify(data.categories || []) === JSON.stringify(cats)
-    if (
-      sameCats &&
-      data.source === source &&
-      Number(data.significantMoments) === Number(significantMoments) &&
-      data.assignedTo === (client.assignedTo || '')
-    ) {
-      return { wrote: false }
-    }
-  }
+async function writeKpiLeadLog(db, client, parsed, month, source = 'journal_steps') {
+  const logs = await findMonthLogs(db, client.id, month)
+  const adminKeep = logs.find((l) => (l.data() || {}).source === 'admin')
+  if (adminKeep && source !== 'admin') return { wrote: false, keptAdmin: true }
+  const cats = parsed.categories || []
   const payload = {
     clientId: client.id,
     clientName: client.name || '',
     assignedTo: client.assignedTo || '',
     assignedToName: client.assignedToName || '',
-    category: cats[0] || 'fabric',
+    category: cats[0] || 'unset',
     categories: cats,
     country: client.country || null,
     month,
-    significantMoments,
+    significantMoments: parsed.significantMoments,
+    steps: parsed.steps,
+    days: parsed.days,
+    kinds: parsed.kinds,
+    lastStepDay: parsed.lastStepDay || '',
+    silenceDays: parsed.silenceDays || 0,
+    reason: parsed.reason || '',
+    rulesVersion: KPI_RULES_VERSION,
+    failReason: parsed.failReason || '',
     qualifiedAt: FieldValue.serverTimestamp(),
     fixedAt: FieldValue.serverTimestamp(),
     stage: client.stage || '',
-    activeMonthsCount,
+    activeMonthsCount: parsed.activeMonthsCount,
     source,
   }
-  const ref =
-    existing && existing.ref
-      ? existing.ref
-      : db.collection('kpi_lead_log').doc(kpiLogId(client.id, month))
+  const ref = db.collection('kpi_lead_log').doc(kpiLogId(client.id, month))
   await withQuotaRetry(() => ref.set(payload, { merge: true }))
+  for (const extra of logs) {
+    if (extra.id !== ref.id && (extra.data() || {}).source !== 'admin') {
+      await withQuotaRetry(() => extra.ref.delete())
+    }
+  }
   return { wrote: true }
 }
 
-/**
- * Level 2 KPI: after the lead is active this month (or fast deal in month 1).
- * Counts manager steps on the lead from CRM history. Groq is not used.
- */
-async function qualifyLeadForKpi(db, _groq, client, history, config, month, _options = {}) {
+async function qualifyLeadForKpi(db, _groq, client, history, config, month, options = {}) {
   const minMoments = Math.max(3, Number(config.minKpiMoments) || DEFAULT_MIN_MOMENTS)
-  const months = resolveActiveMonths(client, month, history)
+  const parsed = evaluateLeadMonth(client, history || [], month, {
+    minKpiMoments: minMoments,
+    historyError: Boolean(options.historyError),
+    today: options.today,
+  })
+  const months = parsed.activeMonthsCount
 
-  if (client.kpiManualMonth === month && client.kpiManualIncluded === false) {
-    await deleteMonthLog(db, client.id, month, { force: true })
-    await updateClientKpi(db, client, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: 'Админ снял лид из KPI вручную',
-      kpiManualIncluded: false,
-      kpiManualMonth: month,
-    })
-    return { qualifies: false, skipped: 'admin_exclude', activeMonthsCount: months }
-  }
-
-  if (client.kpiManualMonth === month && client.kpiManualIncluded === true) {
-    const moments = Number(client.kpiSignificantMoments) || minMoments
-    await updateClientKpi(db, client, {
-      kpiQualified: true,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: moments,
-      kpiQualificationReason: 'Админ засчитал лид вручную',
-      kpiManualIncluded: true,
-      kpiManualMonth: month,
-    })
-    await writeKpiLeadLog(db, client, moments, month, months, 'admin')
-    return { qualifies: true, skipped: 'admin_include', activeMonthsCount: months }
-  }
-
-  if (isPauseText(client.waitStatus)) {
-    await deleteMonthLog(db, client.id, month)
+  if (parsed.skipped === 'admin_exclude') {
+    const removed = await deleteMonthLog(db, client.id, month, { force: true })
     await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: 0,
-      kpiQualificationReason:
-        'На паузе — не трогаем. KPI начнётся с дня, когда снимут паузу и снова начнут работу.',
+      kpiQualificationReason: parsed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: false,
+      kpiManualMonth: month,
     })
-    return { qualifies: false, skipped: 'paused', activeMonthsCount: months }
+    return { qualifies: false, skipped: 'admin_exclude', activeMonthsCount: months, removed, parsed }
   }
 
-  if (months > 3) {
-    await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: 'Лид на 4-м месяце — максимальный срок истёк',
-    })
-    return { qualifies: false, reason: 'month4', activeMonthsCount: months }
-  }
-
-  if (client.stage === 'deal' && months === 1) {
+  if (parsed.skipped === 'admin_include') {
     await updateClientKpi(db, client, {
       kpiQualified: true,
       kpiQualifiedMonth: month,
-      kpiSignificantMoments: 999,
-      kpiQualificationReason: 'Сделка в 1-м месяце — зачёт в KPI автоматически',
+      kpiSignificantMoments: parsed.significantMoments,
+      kpiQualificationReason: parsed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: true,
+      kpiManualMonth: month,
     })
-    await writeKpiLeadLog(db, client, 999, month, months)
-    return { qualifies: true, autoDeal: true, significantMoments: 999, activeMonthsCount: months }
+    await writeKpiLeadLog(db, client, parsed, month, 'admin')
+    return { qualifies: true, skipped: 'admin_include', activeMonthsCount: months, parsed }
   }
-
-  if (FINAL_STAGES.has(client.stage)) {
-    await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: `Этап «${client.stage}» — закрытая воронка, в KPI этого месяца не разбирается`,
-    })
-    return { skipped: 'final', activeMonthsCount: months }
-  }
-
-  const parsed = scoreFromHistory(client, history || [], minMoments, month)
-  const qualifies = Boolean(parsed.qualifies)
-  const reason = parsed.reason
-  const moments = parsed.significantMoments
-  const source = 'journal_steps'
 
   await updateClientKpi(db, client, {
-    kpiQualified: qualifies,
+    kpiQualified: Boolean(parsed.qualified),
     kpiQualifiedMonth: month,
-    kpiSignificantMoments: moments,
-    kpiQualificationReason: reason,
+    kpiSignificantMoments: parsed.significantMoments,
+    kpiQualificationReason: parsed.reason,
+    kpiRulesVersion: KPI_RULES_VERSION,
   })
-  if (qualifies) {
-    await writeKpiLeadLog(db, client, moments, month, months, source)
-  } else {
-    await deleteMonthLog(db, client.id, month)
+
+  if (parsed.qualified) {
+    const write = await writeKpiLeadLog(db, client, parsed, month, parsed.autoDeal ? 'deal_first_month' : 'journal_steps')
+    return { qualifies: true, activeMonthsCount: months, parsed, wrote: write.wrote }
   }
-  return { qualifies, reason, significantMoments: moments, source, activeMonthsCount: months }
+
+  const removed = await deleteMonthLog(db, client.id, month)
+  return { qualifies: false, reason: parsed.failReason, activeMonthsCount: months, parsed, removed }
+}
+
+async function monthIsLocked(db, month) {
+  const snap = await db.collection('kpi_month_lock').doc(month).get()
+  return Boolean(snap.exists && snap.data()?.locked)
+}
+
+async function sweepOrphanLogs(db, month, clients) {
+  const byId = new Map(clients.map((c) => [c.id, c]))
+  const snap = await withQuotaRetry(() =>
+    db.collection('kpi_lead_log').where('month', '==', month).limit(500).get(),
+  )
+  let removed = 0
+  for (const doc of snap.docs) {
+    const data = doc.data() || {}
+    if (data.source === 'admin') continue
+    const client = byId.get(data.clientId)
+    if (client && client.kpiQualified === true && client.kpiQualifiedMonth === month) continue
+    await withQuotaRetry(() => doc.ref.delete())
+    removed += 1
+  }
+  return removed
 }
 
 async function rebuildKpiMonth(db, month, options = {}) {
+  if (await monthIsLocked(db, month) && !options.forceUnlock) {
+    const err = new Error('Месяц закрыт. Повторный пересчёт только с подтверждением админа.')
+    err.status = 423
+    err.code = 'MONTH_LOCKED'
+    throw err
+  }
+
   const config = {
     minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
   }
@@ -323,53 +270,92 @@ async function rebuildKpiMonth(db, month, options = {}) {
   const docs = snap.docs.slice(start, start + max)
   let processed = 0
   let wrote = 0
+  let removed = 0
+  let unchanged = 0
   let stoppedEarly = false
+  const clientsAll = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+
   for (const docSnap of docs) {
     const client = { id: docSnap.id, ...docSnap.data() }
     let history = []
+    let historyError = false
     try {
-      history = await loadClientHistory(db, client.id)
+      history = await loadClientHistory(db, client.id, month)
     } catch (err) {
       if (isQuotaError(err)) {
         stoppedEarly = true
         break
       }
-      console.error(`history load failed for ${client.id}`, err)
+      historyError = true
     }
     try {
-      const result = await qualifyLeadForKpi(db, null, client, history, config, month, options)
+      const result = await qualifyLeadForKpi(db, null, client, history, config, month, {
+        historyError,
+      })
       processed += 1
       if (result.qualifies) wrote += 1
+      else if (result.removed) removed += Number(result.removed) || 1
+      else unchanged += 1
     } catch (err) {
       if (isQuotaError(err)) {
         stoppedEarly = true
         break
       }
-      console.error(`KPI rebuild failed for ${client.id}`, err)
+      try {
+        await qualifyLeadForKpi(db, null, client, [], config, month, { historyError: true })
+      } catch {
+        /* fail closed already attempted */
+      }
       processed += 1
     }
     await sleep(450)
   }
+
   const remaining = Math.max(0, snap.size - start - processed)
+  let swept = 0
+  if (remaining === 0 && !stoppedEarly) {
+    try {
+      swept = await sweepOrphanLogs(db, month, clientsAll)
+      removed += swept
+    } catch (err) {
+      if (isQuotaError(err)) stoppedEarly = true
+      else console.error('KPI sweep failed', err)
+    }
+  }
+
   return {
     ok: true,
     month,
     processed,
     wrote,
+    removed,
+    unchanged,
     remaining,
     offset: start + processed,
     total: snap.size,
     paused: stoppedEarly,
+    rulesVersion: KPI_RULES_VERSION,
   }
+}
+
+async function lockKpiMonth(db, month, uid, locked) {
+  await db.collection('kpi_month_lock').doc(month).set(
+    {
+      month,
+      locked: Boolean(locked),
+      lockedAt: FieldValue.serverTimestamp(),
+      lockedBy: uid || null,
+    },
+    { merge: true },
+  )
+  return { ok: true, month, locked: Boolean(locked) }
 }
 
 async function testKpiQualification(_db, _groq, client, history, config, month) {
   const minMoments = Math.max(3, Number(config.minKpiMoments) || DEFAULT_MIN_MOMENTS)
-  const months = resolveActiveMonths(client, month, history)
-  const parsed = scoreFromHistory(client, history || [], minMoments, month)
+  const parsed = evaluateLeadMonth(client, history || [], month, { minKpiMoments: minMoments })
   return {
     ...parsed,
-    activeMonthsCount: months,
     minKpiMoments: minMoments,
     clientName: client.name,
     prompt: DEFAULT_KPI_PROMPT.split('{minKpiMoments}').join(String(minMoments)),
@@ -379,8 +365,11 @@ async function testKpiQualification(_db, _groq, client, history, config, month) 
 module.exports = {
   DEFAULT_KPI_PROMPT,
   DEFAULT_MIN_MOMENTS,
+  KPI_RULES_VERSION,
+  isPauseText,
   qualifyLeadForKpi,
   testKpiQualification,
-  resolveActiveMonths,
   rebuildKpiMonth,
+  lockKpiMonth,
+  monthIsLocked,
 }

@@ -5,8 +5,12 @@ import type { KpiLeadCounts, KpiLeadLog, LeadCategory } from '@/types/kpiLead.ty
 import { getCurrentMonth } from '@/utils/dates'
 
 function leadCategories(lead: KpiLeadLog): LeadCategory[] {
-  if (lead.categories?.length) return lead.categories
-  return lead.category ? [lead.category] : []
+  const raw = lead.categories?.length
+    ? lead.categories
+    : lead.category && lead.category !== 'unset'
+      ? [lead.category]
+      : []
+  return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
 }
 
 export function kpiLeadCounts(leads: KpiLeadLog[]): KpiLeadCounts {

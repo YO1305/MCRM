@@ -1,6 +1,7 @@
 const { FieldValue } = require('firebase-admin/firestore')
 const Groq = require('groq-sdk')
-const { qualifyLeadForKpi, testKpiQualification, DEFAULT_KPI_PROMPT, DEFAULT_MIN_MOMENTS, resolveActiveMonths } = require('./kpiQualifier')
+const { qualifyLeadForKpi, testKpiQualification, DEFAULT_KPI_PROMPT, DEFAULT_MIN_MOMENTS } = require('./kpiQualifier')
+const { activeMonthsFromOpened } = require('../shared/kpiRules.cjs')
 
 const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
 const REQUEST_DELAY_MS = 0
@@ -622,7 +623,7 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
       if (Date.now() > deadline) break
       const client = { id: docSnap.id, ...docSnap.data() }
       if (client.stage !== 'deal') continue
-      if (resolveActiveMonths(client, month) !== 1) continue
+      if (activeMonthsFromOpened(client, month) !== 1) continue
       try {
         await qualifyLeadForKpi(db, groqClient, client, [], config, month, options)
       } catch (err) {

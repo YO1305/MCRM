@@ -12,7 +12,7 @@ import {
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
 
 function leadCats(lead: KpiLeadLog, client?: Client | null): string {
-  const raw: LeadCategory[] =
+  const raw: Array<LeadCategory | 'unset'> =
     lead.categories?.length
       ? lead.categories
       : lead.category

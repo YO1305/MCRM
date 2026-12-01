@@ -178,6 +178,16 @@ service cloud.firestore {
       allow write: if isAdmin() || isHead();
     }
 
+    match /kpi_config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /kpi_month_lock/{monthId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
     function canWriteCatalogue() {
       return isAdmin()
         || hasPosition('designer')

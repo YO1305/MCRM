@@ -98,7 +98,7 @@ export default async function handler(req, res) {
   let action = ''
   try {
     initAdmin()
-    await assertAdmin(req)
+    const adminUid = await assertAdmin(req)
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
     action = String(body.action || '')
     const clientId = String(body.clientId || '')
@@ -150,15 +150,18 @@ export default async function handler(req, res) {
           clientName: client.name || '',
           assignedTo: client.assignedTo || '',
           assignedToName: client.assignedToName || '',
-          category: cats[0] || 'fabric',
+          category: cats[0] || 'unset',
           categories: cats,
           country: client.country || null,
           month,
           significantMoments: Math.max(3, Number(client.kpiSignificantMoments) || 3),
+          reason: 'Админ засчитал лид вручную',
+          source: 'admin',
+          overrideBy: adminUid,
+          overrideAt: FieldValue.serverTimestamp(),
           qualifiedAt: FieldValue.serverTimestamp(),
           fixedAt: FieldValue.serverTimestamp(),
           stage: client.stage || '',
-          source: 'admin',
         },
         { merge: true },
       )
@@ -170,6 +173,8 @@ export default async function handler(req, res) {
           kpiQualificationReason: 'Админ засчитал лид вручную',
           kpiManualIncluded: true,
           kpiManualMonth: month,
+          kpiOverrideBy: adminUid,
+          kpiOverrideAt: FieldValue.serverTimestamp(),
           kpiQualifiedAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },

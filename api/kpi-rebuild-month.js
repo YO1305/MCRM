@@ -4,7 +4,7 @@ import admin from 'firebase-admin'
 export const maxDuration = 60
 
 const require = createRequire(import.meta.url)
-const { rebuildKpiMonth } = require('../functions/kpiQualifier.js')
+const { rebuildKpiMonth, lockKpiMonth, monthIsLocked } = require('../functions/kpiQualifier.js')
 
 function initAdmin() {
   if (admin.apps.length) return admin.app()
@@ -35,7 +35,7 @@ async function assertCaller(req) {
     err.status = 403
     throw err
   }
-  return decoded.uid
+  return { uid: decoded.uid, role: data.role }
 }
 
 export default async function handler(req, res) {
@@ -52,17 +52,29 @@ export default async function handler(req, res) {
   }
 
   try {
-    await assertCaller(req)
+    const caller = await assertCaller(req)
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
     const month = String(body.month || '').trim()
     if (!/^\d{4}-\d{2}$/.test(month)) {
       return res.status(400).json({ error: 'Укажите месяц YYYY-MM' })
     }
     const db = admin.firestore()
+    if (body.action === 'lock' || body.action === 'unlock') {
+      if (caller.role !== 'admin') {
+        return res.status(403).json({ error: 'Закрыть месяц может только админ' })
+      }
+      const result = await lockKpiMonth(db, month, caller.uid, body.action === 'lock')
+      return res.status(200).json(result)
+    }
+    if (body.action === 'status') {
+      const locked = await monthIsLocked(db, month)
+      return res.status(200).json({ ok: true, month, locked })
+    }
     const asked = Number(body.maxClients) || 4
     const result = await rebuildKpiMonth(db, month, {
       maxClients: Math.min(4, Math.max(1, asked)),
       offset: Number(body.offset) || 0,
+      forceUnlock: Boolean(body.forceUnlock) && caller.role === 'admin',
     })
     return res.status(200).json(result)
   } catch (err) {

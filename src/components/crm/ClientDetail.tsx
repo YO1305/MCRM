@@ -336,8 +336,12 @@ export function ClientDetail({
           notes: notes.trim(),
           nextContactDate: nextContactDate || null,
           dealAmount: dealAmount ? Number(dealAmount) : null,
-          openedDate: openedDate.trim() || todayISO(),
-          openedMonth: (openedDate.trim() || todayISO()).slice(0, 7),
+          ...(isAdmin
+            ? {
+                openedDate: openedDate.trim() || todayISO(),
+                openedMonth: (openedDate.trim() || todayISO()).slice(0, 7),
+              }
+            : {}),
           country: country || null,
           products,
           fabricTypes: products.includes('fabric') ? fabricTypes : [],
@@ -1265,11 +1269,12 @@ export function ClientDetail({
                     type="date"
                     value={openedDate}
                     onChange={(e) => setOpenedDate(e.target.value)}
-                    disabled={fieldDisabled}
+                    disabled={fieldDisabled || !isAdmin}
                   />
                   <p className="mt-1 text-xs text-muted">
-                    Выберите в календаре день, когда реально начали общение с клиентом (не когда
-                    занесли в CRM). От этой даты считаются статусы «Новый / Активный / Заморожен».
+                    {isAdmin
+                      ? 'День реального старта. Меняет только админ — пишется в историю.'
+                      : 'Дату открытия меняет только админ. От неё считается месяц ведения для KPI.'}
                   </p>
                 </div>
                 <Textarea

@@ -263,6 +263,16 @@ export function useClients() {
       data.products !== undefined ? normalizeProducts(data.products) : client?.products || []
 
     const patch: Record<string, unknown> = { ...data }
+    const openedChanged =
+      data.openedDate !== undefined && data.openedDate !== client?.openedDate
+    const resumeChanged =
+      'workResumedDate' in data &&
+      data.workResumedDate !== (client as { workResumedDate?: string | null } | undefined)?.workResumedDate
+    if ((openedChanged || resumeChanged) && !isAdmin) {
+      delete patch.openedDate
+      delete patch.openedMonth
+      delete patch.workResumedDate
+    }
     if (data.country !== undefined || data.products !== undefined) {
       const cats = resolveKpiCategories(nextCountry, nextProducts)
       patch.categories = cats
@@ -284,6 +294,20 @@ export function useClients() {
     )
 
     await updateDocument('clients', clientId, patch)
+
+    if (isAdmin && (openedChanged || resumeChanged)) {
+      await createDocument('client_history', {
+        clientId,
+        type: 'system',
+        text: openedChanged
+          ? `Админ сменил дату открытия: ${client?.openedDate || '—'} → ${data.openedDate || '—'}`
+          : `Админ сменил дату снятия паузы`,
+        fromStage: null,
+        toStage: null,
+        authorId: user.id,
+        authorName: user.name,
+      })
+    }
 
     if (data.stage && opts?.previousStage && data.stage !== opts.previousStage) {
       await createDocument('client_history', {

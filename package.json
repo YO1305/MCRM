@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:kpi": "node --test shared/__tests__/kpiRules.test.js",
     "preview": "vite preview",
     "seed:admin": "node --env-file=.env.local scripts/seed-admin.mjs",
     "seed:team": "node --env-file=.env.local scripts/seed-team.mjs",

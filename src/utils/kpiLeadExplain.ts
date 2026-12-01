@@ -4,7 +4,16 @@ import { resolveKpiCategories } from '@/constants/leadProducts'
 import type { Client, ClientHistoryEntry } from '@/types/client.types'
 import type { KpiLeadLog, LeadCategory } from '@/types/kpiLead.types'
 import { calculateActiveDaysFromHistory } from '@/utils/groqLeadActivity'
-import { classifyLeadHistoryEntry, evaluateKpiLead, historyForKpiMonth, isPauseText, kpiClockStart, KPI_SKIP_TYPES, type LeadStepKind } from '@/utils/kpiLeadSteps'
+import {
+  activeMonthsFromOpened,
+  classifyLeadHistoryEntry,
+  evaluateLeadMonth,
+  isPauseText,
+  KPI_RULES_VERSION,
+  KPI_SKIP_TYPES,
+  tashkentDay,
+  type LeadStepKind,
+} from '@/utils/kpiLeadSteps'
 
 const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
 
@@ -80,38 +89,16 @@ export interface KpiLeadExplanation {
 }
 
 function historyDay(createdAt: unknown): string | null {
-  if (!createdAt) return null
-  if (typeof createdAt === 'string' && createdAt.length >= 10) return createdAt.slice(0, 10)
-  if (typeof createdAt === 'object' && createdAt !== null) {
-    const withToDate = createdAt as { toDate?: () => Date }
-    if (typeof withToDate.toDate === 'function') {
-      try {
-        return withToDate.toDate().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-      } catch {
-        /* fall through */
-      }
-    }
-    const seconds =
-      (createdAt as { seconds?: number }).seconds ??
-      (createdAt as { _seconds?: number })._seconds
-    if (typeof seconds === 'number') {
-      return new Date(seconds * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-    }
-  }
-  return null
+  const day = tashkentDay(createdAt)
+  return day || null
 }
 
 export function resolveActiveMonthsForMonth(
   client: Client,
   month: string,
-  history?: ClientHistoryEntry[],
+  _history?: ClientHistoryEntry[],
 ): number {
-  const clock = history ? kpiClockStart(client, history) : null
-  const raw = String(clock || client.workResumedDate || client.openedDate || client.openedMonth || '').slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(raw) || !/^\d{4}-\d{2}$/.test(month)) return 1
-  const [oy, om] = raw.split('-').map(Number)
-  const [ty, tm] = month.split('-').map(Number)
-  return Math.min(99, Math.max(1, (ty - oy) * 12 + (tm - om) + 1))
+  return activeMonthsFromOpened(client, month)
 }
 
 function hasCrmWork(
@@ -160,24 +147,40 @@ export function explainKpiLead(opts: {
     return Boolean(day && day.startsWith(month))
   })
 
+  const stageDayUsed = new Set<string>()
   const historyLines: HistoryLineExplain[] = monthEntries
     .slice()
     .sort((a, b) => String(historyDay(a.createdAt)).localeCompare(String(historyDay(b.createdAt))))
     .map((e) => {
       const date = historyDay(e.createdAt) || '—'
       const text = String(e.text || '').trim()
-      const kpi = classifyLeadHistoryEntry({ type: e.type, text })
+      const kpi = classifyLeadHistoryEntry({
+        type: e.type,
+        text,
+        fromStage: e.fromStage,
+        toStage: e.toStage,
+      })
+      let counted = kpi.kpiCounted
+      let why = kpi.why
+      if (e.type === 'stage_change' && counted) {
+        if (date !== '—' && stageDayUsed.has(date)) {
+          counted = false
+          why = 'Несколько смен этапа в один день = 1 шаг.'
+        } else if (date !== '—') {
+          stageDayUsed.add(date)
+        }
+      }
       return {
         date,
         type: e.type,
         typeLabel: HISTORY_TYPE_LABELS[e.type] || e.type,
         text: text || '—',
-        skip: !kpi.countsAsWork && !kpi.kpiCounted,
-        skipReason: kpi.kind === 'noise' ? kpi.why : undefined,
+        skip: !kpi.countsAsWork && !counted,
+        skipReason: !counted && !kpi.countsAsWork ? why : counted ? undefined : why,
         countsAsWork: kpi.countsAsWork,
         kind: kpi.kind,
-        kpiCounted: kpi.kpiCounted,
-        why: kpi.why,
+        kpiCounted: counted,
+        why,
       }
     })
 
@@ -187,24 +190,28 @@ export function explainKpiLead(opts: {
   const openedRaw = client.openedDate || client.openedMonth || 'не указана (система берёт 1-й месяц)'
   const shelvesFromCard = resolveKpiCategories(client.country, client.products || [])
   const shelvesFromLog: LeadCategory[] = log
-    ? log.categories?.length
-      ? log.categories
-      : log.category
-        ? [log.category]
-        : []
+    ? (log.categories?.length
+        ? log.categories
+        : log.category && log.category !== 'unset'
+          ? [log.category]
+          : []
+      ).filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
     : []
 
   const counted = Boolean(log)
   const autoDeal = client.stage === 'deal' && activeMonths === 1
   const isFinal = FINAL_STAGES.has(client.stage)
   const managerWorkCount = historyLines.filter((h) => h.countsAsWork).length
-  const leadStepCount = historyLines.filter((h) => h.kpiCounted).length
+  const score = evaluateLeadMonth(client as unknown as Record<string, unknown>, history, month, {
+    minKpiMoments,
+  })
+  const leadStepCount = score.steps
   const clientStepCount = leadStepCount
   const needMoreSteps = Math.max(0, minKpiMoments - leadStepCount)
-  const score = evaluateKpiLead(historyForKpiMonth(client, history, month), minKpiMoments, month)
-  const rulesPass = Boolean(score.qualifies) || autoDeal
+  const rulesPass = Boolean(score.qualified)
   const adminYes = client.kpiManualMonth === month && client.kpiManualIncluded === true
-  const dirtyLog = counted && !rulesPass && !adminYes
+  const staleVersion = Boolean(log && Number(log.rulesVersion) !== KPI_RULES_VERSION)
+  const dirtyLog = (counted && !rulesPass && !adminYes) || staleVersion
   const firstName = (client.name || 'клиент').split(/\s+/)[0]
 
   const gates: KpiExplainGate[] = []
@@ -301,7 +308,7 @@ export function explainKpiLead(opts: {
     title: 'Автозачёт: сделка в 1-м месяце (ступень 2-В)',
     status: autoDeal ? 'pass' : 'skip',
     detail: autoDeal
-      ? 'Сейчас этап «Сделка» и это 1-й месяц работы — по правилам должен засчитаться сразу, без трёх шагов (в журнале моменты пишутся как 999).'
+      ? 'Сейчас этап «Сделка» и это 1-й месяц — по правилам должен засчитаться сразу, без трёх шагов (в журнале моменты пишутся как 999).'
       : client.stage === 'deal'
         ? `Этап «Сделка», но это ${activeMonths}-й месяц, не первый. Сделка сама по себе KPI-лид не ставит. Нужны обычные шаги менеджера по клиенту в журнале месяца.`
         : 'Этапа «Сделка» нет — автозачёт не применяется.',

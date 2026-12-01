@@ -249,10 +249,18 @@ export async function overrideKpiLead(input: {
   return enqueueSerial(() => adminApi('/api/kpi-lead-override', input), 500)
 }
 
+export async function lockKpiMonthNow(input: {
+  month: string
+  action: 'lock' | 'unlock' | 'status'
+}): Promise<{ ok: boolean; month: string; locked?: boolean }> {
+  return enqueueSerial(() => adminApi('/api/kpi-rebuild-month', input), 400)
+}
+
 export async function rebuildKpiMonthNow(input: {
   month: string
   offset?: number
   maxClients?: number
+  forceUnlock?: boolean
 }): Promise<{
   ok: boolean
   month: string
@@ -268,6 +276,7 @@ export async function rebuildKpiMonthNow(input: {
 
 export async function rebuildKpiMonthUntilDone(input: {
   month: string
+  forceUnlock?: boolean
   onProgress?: (info: { processed: number; wrote: number; remaining: number; month: string }) => void
 }): Promise<{
   ok: boolean
@@ -285,7 +294,12 @@ export async function rebuildKpiMonthUntilDone(input: {
   let timeouts = 0
   for (let i = 0; i < 50; i += 1) {
     try {
-      const result = await rebuildKpiMonthNow({ month: input.month, offset, maxClients })
+      const result = await rebuildKpiMonthNow({
+        month: input.month,
+        offset,
+        maxClients,
+        forceUnlock: input.forceUnlock,
+      })
       processed += Number(result.processed) || 0
       wrote += Number(result.wrote) || 0
       remaining = Number(result.remaining) || 0
@@ -303,6 +317,7 @@ export async function rebuildKpiMonthUntilDone(input: {
     } catch (err) {
       const code = String((err as { code?: string })?.code || '')
       const msg = err instanceof Error ? err.message : ''
+      if (/423|MONTH_LOCKED|закрыт/i.test(`${code} ${msg}`)) throw err
       const retryable = /504|502|503|500|не успел|RESOURCE_EXHAUSTED|Quota|занят/i.test(
         `${code} ${msg}`,
       )

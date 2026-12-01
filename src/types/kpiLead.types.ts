@@ -7,15 +7,26 @@ export interface KpiLeadLog {
   assignedTo: string
   assignedToName: string
   /** Основная категория (для старых записей и отображения) */
-  category: LeadCategory
+  category: LeadCategory | 'unset'
   /** Все категории лида (europe ИЛИ fabric/finished) */
   categories?: LeadCategory[]
   country?: string | null
   month: string
   significantMoments?: number
+  steps?: number
+  days?: number
+  kinds?: number
+  lastStepDay?: string
+  silenceDays?: number
+  reason?: string
+  rulesVersion?: number
+  failReason?: string
   qualifiedAt?: unknown
   activeMonthsCount?: number
   source?: string
+  overrideBy?: string | null
+  overrideByName?: string | null
+  overrideAt?: unknown
   fixedAt: unknown
   stage: string
 }

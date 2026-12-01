@@ -231,7 +231,15 @@ function nameMatchesHints(name: string, hints: string[]): boolean {
   return hints.some((h) => n.includes(h))
 }
 
-export function findPayrollManager(users: User[], role: KpiPayrollRole): User | undefined {
+export function findPayrollManager(
+  users: User[],
+  role: KpiPayrollRole,
+  uid?: string | null,
+): User | undefined {
+  if (uid) {
+    const byUid = users.find((u) => u.id === uid)
+    if (byUid) return byUid
+  }
   const tpl = KPI_ROLE_TEMPLATES[role]
   const hints = payrollNameHints(role)
   const active = users.filter((u) => u.isActive !== false && u.position !== 'head')

@@ -31,8 +31,11 @@ import {
 } from '@/constants/kpiPayroll'
 import { exportKpiLeadsExcel } from '@/utils/exportKpiLeadsExcel'
 import { getPayrollMonth } from '@/utils/dates'
-import { rebuildKpiMonthUntilDone } from '@/firebase/callable'
+import { lockKpiMonthNow, rebuildKpiMonthUntilDone } from '@/firebase/callable'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
+import { monthWasRebuilt, notCountedReason } from '@/utils/kpiNotCountedReason'
+import { KPI_RULES_VERSION } from '@/utils/kpiLeadSteps'
+import { useKpiConfig, useKpiMonthLock, useKpiRebuildBusy } from '@/hooks/useKpiConfig'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
 import type { LeadCategory } from '@/types/kpiLead.types'
 
@@ -54,9 +57,25 @@ function formatMonthLabel(month: string) {
   })
 }
 
-function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory }) {
-  if (lead.categories?.length) return lead.categories
-  return lead.category ? [lead.category] : []
+function formatOverrideAt(value: unknown): string {
+  const seconds = (value as { seconds?: number } | null)?.seconds
+  if (typeof seconds !== 'number') return ''
+  return new Date(seconds * 1000).toLocaleString('ru-RU', {
+    timeZone: 'Asia/Tashkent',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory | 'unset' }) {
+  const raw = lead.categories?.length
+    ? lead.categories
+    : lead.category && lead.category !== 'unset'
+      ? [lead.category]
+      : []
+  return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
 }
 
 type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant'
@@ -162,7 +181,14 @@ function KpiPayrollPage({
   canWrite: boolean
 }) {
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const manager = useMemo(() => findPayrollManager(users, role), [users, role])
+  const { config, save: saveKpiConfig } = useKpiConfig()
+  const monthLocked = useKpiMonthLock(month)
+  const rebuildBusy = useKpiRebuildBusy(month)
+  const managerUid = role === 'aygul' ? config.aygulUid : config.kunduzUid
+  const manager = useMemo(
+    () => findPayrollManager(users, role, managerUid),
+    [users, role, managerUid],
+  )
   const managerId = manager?.id || ''
   const {
     monthLeads: allLeads,
@@ -231,6 +257,8 @@ function KpiPayrollPage({
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   }, [clients, manager, managerId, month, countedIds, tpl.nameHint])
+
+  const rebuilt = useMemo(() => monthWasRebuilt(clients, month), [clients, month])
 
   function patch(partial: Partial<KpiPayrollInputs>) {
     setDraft((prev) => ({ ...prev, ...partial }))
@@ -310,6 +338,25 @@ function KpiPayrollPage({
             {KPI_ROLE_TEMPLATES[key].shortName}
           </button>
         ))}
+        {isAdmin ? (
+          <select
+            value={managerUid || ''}
+            onChange={(e) => {
+              const uid = e.target.value || null
+              void saveKpiConfig(role === 'aygul' ? { aygulUid: uid } : { kunduzUid: uid })
+            }}
+            className="rounded-lg border border-gray-200 bg-surface px-3 py-2 text-sm outline-none focus:border-secondary"
+          >
+            <option value="">Менеджер: по имени</option>
+            {users
+              .filter((u) => u.isActive !== false)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+          </select>
+        ) : null}
         {(['guide', 'pay'] as const).map((key) => (
           <button
             key={key}
@@ -506,42 +553,91 @@ function KpiPayrollPage({
             <Button
               type="button"
               size="sm"
-              disabled={recounting || approved || !canWrite}
+              disabled={
+                recounting ||
+                rebuildBusy ||
+                approved ||
+                !canWrite ||
+                (monthLocked && !isAdmin)
+              }
               onClick={() => {
+                if (monthLocked && isAdmin) {
+                  const ok = window.confirm(
+                    `Месяц ${formatMonthLabel(month)} закрыт. Пересчитать всё равно? Цифра зарплаты изменится.`,
+                  )
+                  if (!ok) return
+                }
                 setRecountMsg('')
                 setRecounting(true)
                 void rebuildKpiMonthUntilDone({
                   month,
+                  forceUnlock: monthLocked && isAdmin,
                   onProgress: (info) => {
+                    const total = info.total || 0
+                    if (info.status === 'listed') {
+                      setRecountMsg(`Собрал ${total} лидов за месяц, начинаю пачки…`)
+                      return
+                    }
+                    if (info.status === 'applying') {
+                      setRecountMsg(
+                        `Пишу журнал: засчитано ${info.wrote}, снято ${info.removed || 0}…`,
+                      )
+                      return
+                    }
                     setRecountMsg(
-                      info.remaining > 0
-                        ? `Пересчёт: ${info.processed} карточек, засчитано ${info.wrote}, осталось ${info.remaining}`
-                        : `Дописываю журнал… засчитано ${info.wrote}`,
+                      total
+                        ? `Обработано ${info.processed} из ${total} лидов…`
+                        : `Обработано ${info.processed} лидов…`,
                     )
                   },
                 })
                   .then((result) => {
                     setRecountMsg(
-                      result.remaining
-                        ? `Остановка: засчитано ${result.wrote} из ${result.processed}. Нажмите ещё раз.`
-                        : `Готово: за ${formatMonthLabel(month)} засчитано ${result.wrote} лидов из ${result.processed} карточек`,
+                      `Готово. Засчитано ${result.wrote}, снято ${result.removed || 0}, ошибок ${result.errors || 0}. Прочитано документов: ${result.readsTotal || 0}.`,
                     )
                   })
                   .catch((e) => {
                     const msg = e instanceof Error ? e.message : 'Не удалось пересчитать KPI'
                     setRecountMsg(
-                      /Quota|RESOURCE_EXHAUSTED|занят/i.test(msg)
-                        ? 'База занята (лимит Firestore). Подождите 1–2 минуты и нажмите «Пересчитать» ещё раз — продолжит с того же места.'
-                        : /не успел|504|502|503/i.test(msg)
-                          ? `${msg}. Нажмите «Пересчитать» ещё раз — продолжит меньшими пачками.`
-                          : msg,
+                      /уже идёт/i.test(msg)
+                        ? msg
+                        : /не продвига/i.test(msg)
+                          ? msg
+                          : /закрыт|MONTH_LOCKED|423/i.test(msg)
+                            ? 'Месяц закрыт. Админ может открыть его кнопкой ниже и пересчитать.'
+                            : msg,
                     )
                   })
                   .finally(() => setRecounting(false))
               }}
             >
-              {recounting ? 'Пересчитываю…' : 'Пересчитать KPI за месяц'}
+              {recounting || rebuildBusy
+                ? 'Пересчитываю…'
+                : monthLocked
+                  ? 'Пересчитать (месяц закрыт)'
+                  : 'Пересчитать KPI за месяц'}
             </Button>
+            {isAdmin ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  void lockKpiMonthNow({
+                    month,
+                    action: monthLocked ? 'unlock' : 'lock',
+                  }).then((r) => {
+                    setRecountMsg(
+                      r.locked
+                        ? `Месяц ${formatMonthLabel(month)} закрыт. Повторный пересчёт без админа невозможен.`
+                        : `Месяц ${formatMonthLabel(month)} снова открыт.`,
+                    )
+                  })
+                }}
+              >
+                {monthLocked ? 'Открыть месяц' : 'Закрыть месяц'}
+              </Button>
+            ) : null}
           <Button
             type="button"
             size="sm"
@@ -583,17 +679,18 @@ function KpiPayrollPage({
           <p className="text-sm text-muted">
             За {formatMonthLabel(month)} в журнале пока пусто
             {allLeads.length ? ` (в месяце есть ${allLeads.length}, но не к этому менеджеру)` : ''}.
-            Нажмите «Пересчитать KPI за месяц»: подтянутся лиды октября, если это ещё 1–3 месяц
-            работы, плюс новые с записями в CRM.
+            Нажмите «Пересчитать KPI за месяц»: в журнал попадут только лиды по правилам 3/2/2/10
+            (сделка в 1-м месяце — сразу).
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">
             {leads.map((lead) => {
               const client = clients.find((c) => c.id === lead.clientId)
+              const stale = Number(lead.rulesVersion) !== KPI_RULES_VERSION
               const reason =
-                client?.kpiQualificationReason ||
+                lead.reason ||
                 (typeof lead.significantMoments === 'number' && lead.significantMoments >= 900
-                  ? 'Сделка в 1-м месяце работы — лид засчитывается сразу.'
+                  ? 'Сделка в 1-м месяце — зачёт в KPI автоматически'
                   : 'Квалифицирован по журналу KPI.')
               const cats = leadCats(lead)
                 .map((c) => LEAD_CATEGORIES[c])
@@ -611,15 +708,19 @@ function KpiPayrollPage({
                       <p className="text-xs text-muted">
                         {cats}
                         {lead.assignedToName ? ` · ${lead.assignedToName}` : ''}
-                        {typeof lead.significantMoments === 'number'
+                        {typeof lead.steps === 'number'
+                          ? ` · ${lead.steps} шагов / ${lead.days ?? '—'} дн. / ${lead.kinds ?? '—'} вида`
+                          : typeof lead.significantMoments === 'number'
                           ? lead.significantMoments >= 900
                             ? ' · сделка в 1-м месяце'
                             : ` · ${lead.significantMoments} шагов по лиду`
                           : ''}
+                        {lead.source === 'admin' ? ' · засчитан вручную' : ''}
+                        {stale && lead.source !== 'admin' ? ' · журнал устарел, пересчитайте' : ''}
                       </p>
                     </div>
                     <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                      засчитан
+                      {lead.source === 'admin' ? 'засчитан вручную' : 'засчитан'}
                     </span>
                     {isAdmin && client && (
                       <KpiOverrideButtons
@@ -633,6 +734,14 @@ function KpiPayrollPage({
                     )}
                   </div>
                   <p className="mt-1 text-sm leading-relaxed text-text">{reason}</p>
+                  {lead.source === 'admin' ? (
+                    <p className="text-xs text-amber-800">
+                      Засчитан вручную
+                      {lead.overrideByName ? `: ${lead.overrideByName}` : ''}
+                      {formatOverrideAt(lead.overrideAt) ? `, ${formatOverrideAt(lead.overrideAt)}` : ''}.
+                      Пересчёт месяца его не снимает.
+                    </p>
+                  ) : null}
                 </li>
               )
             })}
@@ -650,7 +759,9 @@ function KpiPayrollPage({
           <p className="text-sm text-muted">Нет незасчитанных лидов 1–3 месяца у этого менеджера.</p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {notCounted.map((c) => (
+            {notCounted.map((c) => {
+              const why = notCountedReason(c, month, rebuilt)
+              return (
               <li key={c.id} className="py-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <Link
@@ -660,7 +771,7 @@ function KpiPayrollPage({
                     {c.name}
                   </Link>
                   <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-                    не в факте
+                    {why.manual ? 'снят вручную' : 'не в факте'}
                   </span>
                   {isAdmin && (
                     <KpiOverrideButtons
@@ -672,15 +783,10 @@ function KpiPayrollPage({
                     />
                   )}
                 </div>
-                <p className="mt-1 text-sm leading-relaxed text-muted">
-                  {c.kpiQualifiedMonth === month && c.kpiQualificationReason
-                    ? c.kpiQualificationReason
-                    : c.kpiQualificationReason
-                      ? `${c.kpiQualificationReason} (оценка была за ${c.kpiQualifiedMonth || 'другой месяц'})`
-                      : 'Пока нет разбора за этот месяц. Нажмите «Пересчитать KPI за месяц».'}
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-muted">{why.text}</p>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </Card>

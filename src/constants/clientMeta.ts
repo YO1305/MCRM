@@ -51,10 +51,11 @@ export const FUNNEL_STAGES: ClientStage[] = [
 
 export const ALL_PIPELINE_STAGES: ClientStage[] = [...FUNNEL_STAGES, 'rejected']
 
-export const LEAD_CATEGORIES: Record<LeadCategory, string> = {
+export const LEAD_CATEGORIES: Record<LeadCategory | 'unset', string> = {
   fabric: 'Ткань',
   finished: 'ГП',
   europe: 'Европа',
+  unset: 'не указана',
 }
 
 /**

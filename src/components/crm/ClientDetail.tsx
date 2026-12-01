@@ -47,6 +47,13 @@ import { canSeeLeadActivity, resolveActivityStatus, resolveOpenedMonth } from '@
 import { useAiActivityConfig } from '@/hooks/useAiActivityConfig'
 import { effectiveGroqActivity, kpiMonthIsCurrent } from '@/utils/groqLeadActivity'
 import { ClientKpTab } from '@/components/crm/ClientKpTab'
+import {
+  EXPECTED_UNITS,
+  REJECT_REASONS,
+  SALES_CURRENCIES,
+  SALES_STATUSES,
+} from '@/constants/salesHandover'
+import { stageIsClosed } from '@/constants/clientStages'
 
 interface ClientDetailProps {
   client: Client | null
@@ -75,6 +82,15 @@ interface ClientDetailProps {
       categories: LeadCategory[]
       openedDate?: string | null
       openedMonth?: string | null
+      salesHandoverDate: string | null
+      expectedAmount: number | null
+      expectedCurrency: string | null
+      expectedQty: number | null
+      expectedUnit: string | null
+      salesStatus: string | null
+      orderAmount: number | null
+      probability: number | null
+      rejectReason: string | null
     },
     previousStage: ClientStage,
   ) => Promise<void>
@@ -188,6 +204,15 @@ export function ClientDetail({
   const [nextContactDate, setNextContactDate] = useState('')
   const [dealAmount, setDealAmount] = useState('')
   const [openedDate, setOpenedDate] = useState('')
+  const [handoverDate, setHandoverDate] = useState('')
+  const [expectedAmount, setExpectedAmount] = useState('')
+  const [expectedCurrency, setExpectedCurrency] = useState('USD')
+  const [expectedQty, setExpectedQty] = useState('')
+  const [expectedUnit, setExpectedUnit] = useState('m')
+  const [salesStatus, setSalesStatus] = useState('')
+  const [orderAmount, setOrderAmount] = useState('')
+  const [probability, setProbability] = useState('')
+  const [rejectReason, setRejectReason] = useState('')
   const [saving, setSaving] = useState(false)
   const [historyText, setHistoryText] = useState('')
   const [leadNote, setLeadNote] = useState('')
@@ -243,6 +268,15 @@ export function ClientDetail({
     setNextContactDate(client.nextContactDate || '')
     setDealAmount(client.dealAmount != null ? String(client.dealAmount) : '')
     setOpenedDate(resolveOpenedDateFromClient(client))
+    setHandoverDate(client.salesHandoverDate || '')
+    setExpectedAmount(client.expectedAmount != null ? String(client.expectedAmount) : '')
+    setExpectedCurrency(client.expectedCurrency || 'USD')
+    setExpectedQty(client.expectedQty != null ? String(client.expectedQty) : '')
+    setExpectedUnit(client.expectedUnit || 'm')
+    setSalesStatus(client.salesStatus || '')
+    setOrderAmount(client.orderAmount != null ? String(client.orderAmount) : '')
+    setProbability(client.probability != null ? String(client.probability) : '')
+    setRejectReason(client.rejectReason || '')
     setNextStepText(client.nextStep || '')
     setNextStepDeadline(client.nextStepDeadline || '')
     setWaitFollowUpDate(client.waitFollowUpDate || addDaysISO(todayISO(), 5))
@@ -344,6 +378,15 @@ export function ClientDetail({
           gpTypes: products.includes('finished') ? gpTypes : [],
           category,
           categories,
+          salesHandoverDate: handoverDate || null,
+          expectedAmount: expectedAmount ? Number(expectedAmount) : null,
+          expectedCurrency: expectedAmount ? expectedCurrency : null,
+          expectedQty: expectedQty ? Number(expectedQty) : null,
+          expectedUnit: expectedQty ? expectedUnit : null,
+          salesStatus: salesStatus || null,
+          orderAmount: orderAmount ? Number(orderAmount) : null,
+          probability: probability ? Math.min(100, Math.max(0, Number(probability))) : null,
+          rejectReason: stageIsClosed(stage) ? rejectReason || null : null,
         },
         client!.stage,
       )
@@ -1259,6 +1302,112 @@ export function ClientDetail({
                   value={dealAmount}
                   onChange={(e) => setDealAmount(e.target.value)}
                 />
+                <div className="space-y-3 rounded-lg border border-border p-3">
+                  <p className="text-xs font-medium text-muted">Для отчёта: продажи и прогноз</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input
+                      label="Дата передачи в продажи"
+                      type="date"
+                      value={handoverDate}
+                      onChange={(e) => setHandoverDate(e.target.value)}
+                    />
+                    <label className="block text-sm">
+                      <span className="mb-1 block font-medium">Статус у продаж</span>
+                      <select
+                        className="w-full rounded-lg border border-border bg-surface px-3 py-2"
+                        value={salesStatus}
+                        onChange={(e) => setSalesStatus(e.target.value)}
+                      >
+                        <option value="">—</option>
+                        {SALES_STATUSES.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+                    <Input
+                      label="Ожидаемая сумма"
+                      type="number"
+                      min={0}
+                      value={expectedAmount}
+                      onChange={(e) => setExpectedAmount(e.target.value)}
+                    />
+                    <label className="block text-sm">
+                      <span className="mb-1 block font-medium">Валюта</span>
+                      <select
+                        className="w-full rounded-lg border border-border bg-surface px-3 py-2"
+                        value={expectedCurrency}
+                        onChange={(e) => setExpectedCurrency(e.target.value)}
+                      >
+                        {SALES_CURRENCIES.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+                    <Input
+                      label="Ожидаемый объём"
+                      type="number"
+                      min={0}
+                      value={expectedQty}
+                      onChange={(e) => setExpectedQty(e.target.value)}
+                    />
+                    <label className="block text-sm">
+                      <span className="mb-1 block font-medium">Ед.</span>
+                      <select
+                        className="w-full rounded-lg border border-border bg-surface px-3 py-2"
+                        value={expectedUnit}
+                        onChange={(e) => setExpectedUnit(e.target.value)}
+                      >
+                        {EXPECTED_UNITS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input
+                      label="Сумма заказа (первый заказ)"
+                      type="number"
+                      min={0}
+                      value={orderAmount}
+                      onChange={(e) => setOrderAmount(e.target.value)}
+                    />
+                    <Input
+                      label="Вероятность сделки, %"
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={probability}
+                      onChange={(e) => setProbability(e.target.value)}
+                    />
+                  </div>
+                  {stageIsClosed(stage) && (
+                    <label className="block text-sm">
+                      <span className="mb-1 block font-medium">Причина отказа</span>
+                      <select
+                        className="w-full rounded-lg border border-border bg-surface px-3 py-2"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                      >
+                        <option value="">—</option>
+                        {REJECT_REASONS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
                 <div>
                   <Input
                     label="Дата открытия лида (реальный старт)"

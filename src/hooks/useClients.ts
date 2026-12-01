@@ -251,6 +251,15 @@ export function useClients() {
       categories: LeadCategory[]
       openedDate: string | null
       openedMonth: string | null
+      salesHandoverDate: string | null
+      expectedAmount: number | null
+      expectedCurrency: string | null
+      expectedQty: number | null
+      expectedUnit: string | null
+      salesStatus: string | null
+      orderAmount: number | null
+      probability: number | null
+      rejectReason: string | null
     }>,
     opts?: { previousStage?: ClientStage },
   ) {
@@ -394,6 +403,7 @@ export function useClients() {
         salesDepartment: data.salesDepartment,
         salesManagerId: data.salesManagerId,
         salesManagerName: data.salesManagerName,
+        ...(client?.salesHandoverDate ? {} : { salesHandoverDate: todayISO() }),
       }),
     )
     await createDocument('client_history', {

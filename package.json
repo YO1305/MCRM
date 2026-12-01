@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:report": "node --test tests/presentationReport.test.ts",
     "preview": "vite preview",
     "seed:admin": "node --env-file=.env.local scripts/seed-admin.mjs",
     "seed:team": "node --env-file=.env.local scripts/seed-team.mjs",

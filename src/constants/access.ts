@@ -8,6 +8,7 @@ export type AppSection =
   | 'crm'
   | 'contacts'
   | 'kpi'
+  | 'presentation_report'
   | 'design'
   | 'showroom'
   | 'labels'
@@ -35,6 +36,7 @@ export const SECTION_ACCESS: Record<AppSection, Position[] | 'all' | 'admin'> = 
   crm: ['leads_manager_1', 'leads_manager_2', 'operator', 'head'],
   contacts: ['leads_manager_1', 'leads_manager_2'],
   kpi: ['head'],
+  presentation_report: ['head'],
   design: ['designer', 'head'],
   showroom: ['leads_manager_2', 'head'],
   labels: ['leads_manager_1', 'leads_manager_2'],
@@ -76,6 +78,7 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   crm: 'CRM',
   contacts: 'База клиентов',
   kpi: 'KPI',
+  presentation_report: 'Отчёт для презентации',
   design: 'Дизайн',
   showroom: 'Шоурум',
   labels: 'Печать бирок',
@@ -97,6 +100,7 @@ export const SECTION_PATHS: Record<AppSection, string> = {
   crm: '/crm',
   contacts: '/contacts',
   kpi: '/kpi',
+  presentation_report: '/presentation-report',
   design: '/design',
   showroom: '/showroom',
   labels: '/labels',
@@ -122,7 +126,7 @@ export function canAccessSection(
     enabledSections?: AppSection[] | null
   },
 ): boolean {
-  if (section === 'kpi') {
+  if (section === 'kpi' || section === 'presentation_report') {
     return opts.isAdmin || opts.position === 'head'
   }
 

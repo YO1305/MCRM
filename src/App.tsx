@@ -10,6 +10,9 @@ const Dashboard = lazy(() => import('@/pages/Dashboard').then((m) => ({ default:
 const Tasks = lazy(() => import('@/pages/Tasks').then((m) => ({ default: m.Tasks })))
 const CRM = lazy(() => import('@/pages/CRM').then((m) => ({ default: m.CRM })))
 const Contacts = lazy(() => import('@/pages/Contacts').then((m) => ({ default: m.Contacts })))
+const PresentationReport = lazy(() =>
+  import('@/pages/PresentationReport').then((m) => ({ default: m.PresentationReport })),
+)
 const KPI = lazy(() => import('@/pages/KPI').then((m) => ({ default: m.KPI })))
 const DesignRequests = lazy(() =>
   import('@/pages/DesignRequests').then((m) => ({ default: m.DesignRequests })),
@@ -84,6 +87,10 @@ export default function App() {
 
                 <Route element={<SectionRoute section="kpi" />}>
                   <Route path="/kpi" element={<KPI />} />
+                </Route>
+
+                <Route element={<SectionRoute section="presentation_report" />}>
+                  <Route path="/presentation-report" element={<PresentationReport />} />
                 </Route>
 
                 <Route element={<SectionRoute section="design" />}>

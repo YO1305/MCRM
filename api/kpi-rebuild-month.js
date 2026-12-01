@@ -45,6 +45,7 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(204).end()
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
 
+  const timings = { t0: Date.now() }
   try {
     initAdmin()
   } catch (err) {
@@ -53,6 +54,7 @@ export default async function handler(req, res) {
 
   try {
     const caller = await assertCaller(req)
+    timings.auth = Date.now() - timings.t0
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
     const month = String(body.month || '').trim()
     if (!/^\d{4}-\d{2}$/.test(month)) {
@@ -70,27 +72,22 @@ export default async function handler(req, res) {
       const locked = await monthIsLocked(db, month)
       return res.status(200).json({ ok: true, month, locked })
     }
-    const asked = Number(body.maxClients) || 4
+    const asked = Number(body.maxClients) || 10
     const result = await rebuildKpiMonth(db, month, {
-      maxClients: Math.min(4, Math.max(1, asked)),
+      maxClients: Math.min(20, Math.max(1, asked)),
       offset: Number(body.offset) || 0,
+      runId: body.runId || '',
+      uid: caller.uid,
       forceUnlock: Boolean(body.forceUnlock) && caller.role === 'admin',
     })
-    return res.status(200).json(result)
+    return res.status(200).json({ ...result, timings: { ...timings, ...(result.timings || {}) } })
   } catch (err) {
-    if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err))) {
-      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
-      return res.status(200).json({
-        ok: true,
-        paused: true,
-        month: String(body.month || ''),
-        processed: 0,
-        wrote: 0,
-        remaining: 1,
-        offset: Number(body.offset) || 0,
-      })
-    }
-    const status = err.status || 500
-    return res.status(status).json({ error: err.message || 'Ошибка пересчёта KPI' })
+    const status = err.status || (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err)) ? 429 : 500)
+    return res.status(status).json({
+      error: err.message || 'Ошибка пересчёта KPI',
+      code: err.code || '',
+      runId: err.runId || undefined,
+      timings: { auth: timings.auth, total: Date.now() - timings.t0 },
+    })
   }
 }

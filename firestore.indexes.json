@@ -25,6 +25,13 @@
       ]
     },
     {
+      "collectionGroup": "client_history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "kpi_lead_log",
       "queryScope": "COLLECTION",
       "fields": [

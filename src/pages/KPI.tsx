@@ -34,7 +34,7 @@ import { getPayrollMonth } from '@/utils/dates'
 import { lockKpiMonthNow, rebuildKpiMonthUntilDone } from '@/firebase/callable'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
 import { KPI_RULES_VERSION } from '@/utils/kpiLeadSteps'
-import { useKpiConfig, useKpiMonthLock } from '@/hooks/useKpiConfig'
+import { useKpiConfig, useKpiMonthLock, useKpiRebuildBusy } from '@/hooks/useKpiConfig'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
 import type { LeadCategory } from '@/types/kpiLead.types'
 
@@ -170,6 +170,7 @@ function KpiPayrollPage({
   const tpl = KPI_ROLE_TEMPLATES[role]
   const { config, save: saveKpiConfig } = useKpiConfig()
   const monthLocked = useKpiMonthLock(month)
+  const rebuildBusy = useKpiRebuildBusy(month)
   const managerUid = role === 'aygul' ? config.aygulUid : config.kunduzUid
   const manager = useMemo(
     () => findPayrollManager(users, role, managerUid),
@@ -537,7 +538,13 @@ function KpiPayrollPage({
             <Button
               type="button"
               size="sm"
-              disabled={recounting || approved || !canWrite || (monthLocked && !isAdmin)}
+              disabled={
+                recounting ||
+                rebuildBusy ||
+                approved ||
+                !canWrite ||
+                (monthLocked && !isAdmin)
+              }
               onClick={() => {
                 if (monthLocked && isAdmin) {
                   const ok = window.confirm(
@@ -551,36 +558,49 @@ function KpiPayrollPage({
                   month,
                   forceUnlock: monthLocked && isAdmin,
                   onProgress: (info) => {
+                    const total = info.total || 0
+                    if (info.status === 'listed') {
+                      setRecountMsg(`Собрал ${total} лидов за месяц, начинаю пачки…`)
+                      return
+                    }
+                    if (info.status === 'applying') {
+                      setRecountMsg(
+                        `Пишу журнал: засчитано ${info.wrote}, снято ${info.removed || 0}…`,
+                      )
+                      return
+                    }
                     setRecountMsg(
-                      info.remaining > 0
-                        ? `Пересчёт: ${info.processed} карточек, засчитано ${info.wrote}, осталось ${info.remaining}`
-                        : `Дописываю журнал… засчитано ${info.wrote}`,
+                      total
+                        ? `Обработано ${info.processed} из ${total} лидов…`
+                        : `Обработано ${info.processed} лидов…`,
                     )
                   },
                 })
                   .then((result) => {
                     setRecountMsg(
-                      result.remaining
-                        ? `Остановка: засчитано ${result.wrote} из ${result.processed}. Нажмите ещё раз.`
-                        : `Готово: за ${formatMonthLabel(month)} засчитано ${result.wrote} лидов из ${result.processed} карточек`,
+                      `Готово. Засчитано ${result.wrote}, снято ${result.removed || 0}, ошибок ${result.errors || 0}. Ткань / ГП / Европа — в блоке 2.`,
                     )
                   })
                   .catch((e) => {
                     const msg = e instanceof Error ? e.message : 'Не удалось пересчитать KPI'
                     setRecountMsg(
-                      /закрыт|MONTH_LOCKED|423/i.test(msg)
-                        ? 'Месяц закрыт. Админ может открыть его кнопкой ниже и пересчитать.'
-                        : /Quota|RESOURCE_EXHAUSTED|занят/i.test(msg)
-                        ? 'База занята (лимит Firestore). Подождите 1–2 минуты и нажмите «Пересчитать» ещё раз — продолжит с того же места.'
-                        : /не успел|504|502|503/i.test(msg)
-                          ? `${msg}. Нажмите «Пересчитать» ещё раз — продолжит меньшими пачками.`
-                          : msg,
+                      /уже идёт/i.test(msg)
+                        ? msg
+                        : /не продвига/i.test(msg)
+                          ? msg
+                          : /закрыт|MONTH_LOCKED|423/i.test(msg)
+                            ? 'Месяц закрыт. Админ может открыть его кнопкой ниже и пересчитать.'
+                            : msg,
                     )
                   })
                   .finally(() => setRecounting(false))
               }}
             >
-              {recounting ? 'Пересчитываю…' : monthLocked ? 'Пересчитать (месяц закрыт)' : 'Пересчитать KPI за месяц'}
+              {recounting || rebuildBusy
+                ? 'Пересчитываю…'
+                : monthLocked
+                  ? 'Пересчитать (месяц закрыт)'
+                  : 'Пересчитать KPI за месяц'}
             </Button>
             {isAdmin ? (
               <Button

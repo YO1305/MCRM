@@ -46,3 +46,26 @@ export function useKpiMonthLock(month: string) {
 
   return locked
 }
+
+export function useKpiRebuildBusy(month: string) {
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    return subscribeToDocument<{ runId?: string; heartbeatAt?: { seconds?: number }; id: string }>(
+      'kpi_rebuild_lock',
+      month,
+      (data) => {
+        if (!data?.runId) {
+          setBusy(false)
+          return
+        }
+        const seconds = data.heartbeatAt?.seconds
+        const beat = typeof seconds === 'number' ? seconds * 1000 : Date.now()
+        setBusy(Date.now() - beat < 2 * 60 * 1000)
+      },
+      () => setBusy(false),
+    )
+  }, [month])
+
+  return busy
+}

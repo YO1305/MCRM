@@ -1,3 +1,4 @@
+const { randomUUID } = require('crypto')
 const { FieldValue, Timestamp } = require('firebase-admin/firestore')
 const {
   evaluateLeadMonth,
@@ -75,7 +76,7 @@ async function loadClientHistory(db, clientId, month) {
       .orderBy('createdAt', 'asc')
       .limit(200)
     if (last) query = query.startAfter(last)
-    const snap = await withQuotaRetry(() => query.get())
+    const snap = await withQuotaRetry(() => query.get(), 2)
     snap.docs.forEach((d) => rows.push(mapHistoryDoc(d)))
     if (snap.size < 200) return rows
     last = snap.docs[snap.docs.length - 1]
@@ -231,109 +232,415 @@ async function qualifyLeadForKpi(db, _groq, client, history, config, month, opti
   return { qualifies: false, reason: parsed.failReason, activeMonthsCount: months, parsed, removed }
 }
 
+const STALE_LOCK_MS = 2 * 60 * 1000
+const APPLY_BATCH = 25
+
+function msOf(value) {
+  if (!value) return 0
+  if (typeof value.toMillis === 'function') return value.toMillis()
+  if (typeof value.toDate === 'function') return value.toDate().getTime()
+  const seconds = value.seconds ?? value._seconds
+  if (typeof seconds === 'number') return seconds * 1000
+  const n = Date.parse(String(value))
+  return Number.isFinite(n) ? n : 0
+}
+
+function isHeartbeatStale(data, now = Date.now()) {
+  const beat = msOf(data?.heartbeatAt) || msOf(data?.startedAt)
+  if (!beat) return true
+  return now - beat > STALE_LOCK_MS
+}
+
 async function monthIsLocked(db, month) {
   const snap = await db.collection('kpi_month_lock').doc(month).get()
   return Boolean(snap.exists && snap.data()?.locked)
 }
 
-async function sweepOrphanLogs(db, month, clients) {
-  const byId = new Map(clients.map((c) => [c.id, c]))
-  const snap = await withQuotaRetry(() =>
-    db.collection('kpi_lead_log').where('month', '==', month).limit(500).get(),
-  )
-  let removed = 0
-  for (const doc of snap.docs) {
-    const data = doc.data() || {}
-    if (data.source === 'admin') continue
-    const client = byId.get(data.clientId)
-    if (client && client.kpiQualified === true && client.kpiQualifiedMonth === month) continue
-    await withQuotaRetry(() => doc.ref.delete())
-    removed += 1
+async function collectCandidateIds(db, month) {
+  const ids = new Set()
+  const { start, end } = tashkentMonthUtcRange(month)
+  let last = null
+  for (let page = 0; page < 40; page += 1) {
+    let query = db
+      .collection('client_history')
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', end)
+      .orderBy('createdAt', 'asc')
+      .limit(300)
+    if (last) query = query.startAfter(last)
+    const snap = await query.get()
+    snap.docs.forEach((d) => {
+      const id = String((d.data() || {}).clientId || '')
+      if (id) ids.add(id)
+    })
+    if (snap.size < 300) break
+    last = snap.docs[snap.docs.length - 1]
   }
-  return removed
+  const logs = await db.collection('kpi_lead_log').where('month', '==', month).limit(500).get()
+  logs.docs.forEach((d) => {
+    const id = String((d.data() || {}).clientId || '')
+    if (id) ids.add(id)
+  })
+  return [...ids]
+}
+
+async function claimRebuildLock(db, month, runId, uid, force) {
+  const ref = db.collection('kpi_rebuild_lock').doc(month)
+  const snap = await ref.get()
+  const data = snap.exists ? snap.data() || {} : {}
+  if (snap.exists && data.runId && data.runId !== runId && !isHeartbeatStale(data) && !force) {
+    const err = new Error('Пересчёт уже идёт')
+    err.status = 409
+    err.code = 'REBUILD_BUSY'
+    err.runId = data.runId
+    throw err
+  }
+  await ref.set(
+    {
+      month,
+      runId,
+      startedAt: data.runId === runId ? data.startedAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
+      heartbeatAt: FieldValue.serverTimestamp(),
+      ownerUid: uid || null,
+    },
+    { merge: true },
+  )
+}
+
+async function heartbeatLock(db, month, runId) {
+  await db.collection('kpi_rebuild_lock').doc(month).set(
+    { runId, heartbeatAt: FieldValue.serverTimestamp() },
+    { merge: true },
+  )
+}
+
+async function releaseRebuildLock(db, month, runId) {
+  const ref = db.collection('kpi_rebuild_lock').doc(month)
+  const snap = await ref.get()
+  if (!snap.exists) return
+  if (snap.data()?.runId && snap.data().runId !== runId) return
+  await ref.delete()
+}
+
+function packParsed(parsed) {
+  return {
+    qualified: Boolean(parsed.qualified),
+    reason: parsed.reason || '',
+    steps: parsed.steps || 0,
+    days: parsed.days || 0,
+    kinds: parsed.kinds || 0,
+    significantMoments: parsed.significantMoments || 0,
+    lastStepDay: parsed.lastStepDay || '',
+    silenceDays: parsed.silenceDays || 0,
+    failReason: parsed.failReason || '',
+    autoDeal: Boolean(parsed.autoDeal),
+    activeMonthsCount: parsed.activeMonthsCount || 1,
+    categories: parsed.categories || [],
+    skipped: parsed.skipped || '',
+  }
+}
+
+async function applyOneResult(db, month, client, packed, config) {
+  const parsed = {
+    ...packed,
+    qualifies: packed.qualified,
+  }
+  if (
+    packed.skipped === 'admin_include' ||
+    (client.kpiManualMonth === month && client.kpiManualIncluded === true)
+  ) {
+    await qualifyLeadForKpi(db, null, client, [], config, month, {})
+    return { wrote: 1, removed: 0 }
+  }
+  if (
+    packed.skipped === 'admin_exclude' ||
+    (client.kpiManualMonth === month && client.kpiManualIncluded === false)
+  ) {
+    const removed = await deleteMonthLog(db, client.id, month, { force: true })
+    await updateClientKpi(db, client, {
+      kpiQualified: false,
+      kpiQualifiedMonth: month,
+      kpiSignificantMoments: 0,
+      kpiQualificationReason: packed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: false,
+      kpiManualMonth: month,
+    })
+    return { wrote: 0, removed }
+  }
+  await updateClientKpi(db, client, {
+    kpiQualified: Boolean(packed.qualified),
+    kpiQualifiedMonth: month,
+    kpiSignificantMoments: packed.significantMoments,
+    kpiQualificationReason: packed.reason,
+    kpiRulesVersion: KPI_RULES_VERSION,
+  })
+  if (packed.qualified) {
+    await writeKpiLeadLog(
+      db,
+      client,
+      parsed,
+      month,
+      packed.autoDeal ? 'deal_first_month' : 'journal_steps',
+    )
+    return { wrote: 1, removed: 0 }
+  }
+  const removed = await deleteMonthLog(db, client.id, month)
+  return { wrote: 0, removed }
 }
 
 async function rebuildKpiMonth(db, month, options = {}) {
+  const timings = {}
+  const t0 = Date.now()
+  const mark = (k) => {
+    timings[k] = Date.now() - t0
+  }
+  const deadline = t0 + (Number(options.timeBudgetMs) || 52000)
+
   if (await monthIsLocked(db, month) && !options.forceUnlock) {
     const err = new Error('Месяц закрыт. Повторный пересчёт только с подтверждением админа.')
     err.status = 423
     err.code = 'MONTH_LOCKED'
     throw err
   }
+  mark('payrollLock')
 
   const config = {
     minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
   }
-  const snap = await withQuotaRetry(() => db.collection('clients').get())
-  const start = Number(options.offset) || 0
-  const max = Number(options.maxClients) || 4
-  const docs = snap.docs.slice(start, start + max)
-  let processed = 0
-  let wrote = 0
-  let removed = 0
-  let unchanged = 0
-  let stoppedEarly = false
-  const clientsAll = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+  const uid = options.uid || null
+  let runId = String(options.runId || '').trim()
+  let offset = Number(options.offset) || 0
+  const max = Math.min(20, Math.max(1, Number(options.maxClients) || 10))
 
-  for (const docSnap of docs) {
-    const client = { id: docSnap.id, ...docSnap.data() }
-    let history = []
-    let historyError = false
+  if (!runId) {
+    runId = randomUUID()
+    await claimRebuildLock(db, month, runId, uid, Boolean(options.forceUnlock))
+    mark('lock')
+    let ids
     try {
-      history = await loadClientHistory(db, client.id, month)
+      ids = await collectCandidateIds(db, month)
     } catch (err) {
-      if (isQuotaError(err)) {
-        stoppedEarly = true
-        break
-      }
-      historyError = true
+      const logs = await db.collection('kpi_lead_log').where('month', '==', month).limit(500).get()
+      ids = [...new Set(logs.docs.map((d) => String((d.data() || {}).clientId || '')).filter(Boolean))]
+      timings.collectFallback = String(err?.message || err).slice(0, 180)
     }
-    try {
-      const result = await qualifyLeadForKpi(db, null, client, history, config, month, {
+    mark('collectIds')
+    await db.collection('kpi_rebuild_runs').doc(runId).set({
+      month,
+      ids,
+      total: ids.length,
+      status: 'running',
+      phase: 'eval',
+      processed: 0,
+      wrote: 0,
+      removed: 0,
+      errors: 0,
+      applyOffset: 0,
+      ownerUid: uid,
+      startedAt: FieldValue.serverTimestamp(),
+      heartbeatAt: FieldValue.serverTimestamp(),
+      rulesVersion: KPI_RULES_VERSION,
+    })
+    mark('saveRun')
+    return {
+      ok: true,
+      month,
+      runId,
+      status: 'listed',
+      phase: 'eval',
+      processed: 0,
+      wrote: 0,
+      removed: 0,
+      errors: 0,
+      remaining: ids.length,
+      offset: 0,
+      nextOffset: 0,
+      total: ids.length,
+      paused: false,
+      timings,
+      rulesVersion: KPI_RULES_VERSION,
+    }
+  }
+
+  await claimRebuildLock(db, month, runId, uid, Boolean(options.forceUnlock))
+  mark('lock')
+  const runRef = db.collection('kpi_rebuild_runs').doc(runId)
+  const runSnap = await runRef.get()
+  if (!runSnap.exists) {
+    const err = new Error('Прогон пересчёта не найден. Запустите заново.')
+    err.status = 404
+    throw err
+  }
+  const run = runSnap.data() || {}
+  const ids = Array.isArray(run.ids) ? run.ids : []
+  const total = ids.length
+  const phase = run.phase || 'eval'
+
+  if (phase === 'eval') {
+    const already = Number(run.processed) || 0
+    if (offset < already) offset = already
+    const slice = ids.slice(offset, offset + max)
+    if (slice.length === 0) {
+      await runRef.set({ phase: 'apply', heartbeatAt: FieldValue.serverTimestamp() }, { merge: true })
+      mark('evalDone')
+      return {
+        ok: true,
+        month,
+        runId,
+        status: 'applying',
+        phase: 'apply',
+        processed: total,
+        wrote: Number(run.wrote) || 0,
+        removed: Number(run.removed) || 0,
+        errors: Number(run.errors) || 0,
+        remaining: 0,
+        offset: total,
+        nextOffset: total,
+        total,
+        paused: false,
+        timings,
+        rulesVersion: KPI_RULES_VERSION,
+      }
+    }
+
+    let processed = 0
+    let errors = 0
+    for (const clientId of slice) {
+      if (processed >= 1 && Date.now() > deadline - 2000) break
+      const clientSnap = await db.collection('clients').doc(clientId).get()
+      if (!clientSnap.exists) {
+        await runRef.collection('results').doc(clientId).set({
+          clientId,
+          missing: true,
+          qualified: false,
+          reason: 'Карточка не найдена',
+        })
+        processed += 1
+        continue
+      }
+      const client = { id: clientSnap.id, ...clientSnap.data() }
+      let history = []
+      let historyError = false
+      try {
+        history = await loadClientHistory(db, clientId, month)
+      } catch (err) {
+        historyError = true
+        timings[`hist_${clientId.slice(0, 6)}`] = String(err?.message || err).slice(0, 120)
+      }
+      const parsed = evaluateLeadMonth(client, history, month, {
+        minKpiMoments: config.minKpiMoments,
+        historyError,
+      })
+      await runRef.collection('results').doc(clientId).set({
+        clientId,
+        ...packParsed(parsed),
         historyError,
       })
       processed += 1
-      if (result.qualifies) wrote += 1
-      else if (result.removed) removed += Number(result.removed) || 1
-      else unchanged += 1
-    } catch (err) {
-      if (isQuotaError(err)) {
-        stoppedEarly = true
-        break
-      }
-      try {
-        await qualifyLeadForKpi(db, null, client, [], config, month, { historyError: true })
-      } catch {
-        /* fail closed already attempted */
-      }
-      processed += 1
+      if (historyError) errors += 1
     }
-    await sleep(450)
+    if (processed < 1) {
+      const err = new Error('Пересчёт не продвинулся: пачка пустая')
+      err.status = 500
+      throw err
+    }
+    const nextOffset = offset + processed
+    if (nextOffset <= offset) {
+      const err = new Error('Пересчёт не продвинулся: offset не вырос')
+      err.status = 500
+      throw err
+    }
+    await runRef.set(
+      {
+        processed: nextOffset,
+        errors: Number(run.errors || 0) + errors,
+        phase: nextOffset >= total ? 'apply' : 'eval',
+        heartbeatAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    )
+    await heartbeatLock(db, month, runId)
+    mark('batch')
+    return {
+      ok: true,
+      month,
+      runId,
+      status: nextOffset >= total ? 'applying' : 'running',
+      phase: nextOffset >= total ? 'apply' : 'eval',
+      processed: nextOffset,
+      wrote: Number(run.wrote) || 0,
+      removed: Number(run.removed) || 0,
+      errors: Number(run.errors || 0) + errors,
+      remaining: Math.max(0, total - nextOffset),
+      offset: nextOffset,
+      nextOffset,
+      total,
+      paused: false,
+      timings,
+      rulesVersion: KPI_RULES_VERSION,
+    }
   }
 
-  const remaining = Math.max(0, snap.size - start - processed)
-  let swept = 0
-  if (remaining === 0 && !stoppedEarly) {
+  let applyOffset = Number(run.applyOffset) || 0
+  const resultSnap = await runRef.collection('results').get()
+  const resultDocs = resultSnap.docs
+  mark('loadResults')
+  let wrote = 0
+  let removed = 0
+  let applied = 0
+  const chunk = resultDocs.slice(applyOffset, applyOffset + APPLY_BATCH)
+  for (const doc of chunk) {
+    if (applied >= 1 && Date.now() > deadline - 2000) break
+    const packed = doc.data() || {}
+    const clientSnap = await db.collection('clients').doc(doc.id).get()
+    if (!clientSnap.exists) {
+      applied += 1
+      continue
+    }
+    const client = { id: clientSnap.id, ...clientSnap.data() }
     try {
-      swept = await sweepOrphanLogs(db, month, clientsAll)
-      removed += swept
+      const out = await applyOneResult(db, month, client, packed, config)
+      wrote += out.wrote
+      removed += Number(out.removed) || 0
     } catch (err) {
-      if (isQuotaError(err)) stoppedEarly = true
-      else console.error('KPI sweep failed', err)
+      timings[`apply_${doc.id.slice(0, 6)}`] = String(err?.message || err).slice(0, 120)
     }
+    applied += 1
   }
-
+  const nextApply = applyOffset + applied
+  const done = nextApply >= resultDocs.length
+  await runRef.set(
+    {
+      applyOffset: nextApply,
+      wrote: Number(run.wrote || 0) + wrote,
+      removed: Number(run.removed || 0) + removed,
+      status: done ? 'done' : 'running',
+      phase: done ? 'done' : 'apply',
+      heartbeatAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  )
+  if (done) await releaseRebuildLock(db, month, runId)
+  else await heartbeatLock(db, month, runId)
+  mark('apply')
   return {
     ok: true,
     month,
-    processed,
-    wrote,
-    removed,
-    unchanged,
-    remaining,
-    offset: start + processed,
-    total: snap.size,
-    paused: stoppedEarly,
+    runId,
+    status: done ? 'done' : 'applying',
+    phase: done ? 'done' : 'apply',
+    processed: total,
+    wrote: Number(run.wrote || 0) + wrote,
+    removed: Number(run.removed || 0) + removed,
+    errors: Number(run.errors) || 0,
+    remaining: done ? 0 : Math.max(1, resultDocs.length - nextApply),
+    offset: total,
+    nextOffset: total,
+    applyOffset: nextApply,
+    total,
+    paused: false,
+    timings,
     rulesVersion: KPI_RULES_VERSION,
   }
 }
@@ -372,4 +679,5 @@ module.exports = {
   rebuildKpiMonth,
   lockKpiMonth,
   monthIsLocked,
+  isHeartbeatStale,
 }

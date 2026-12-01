@@ -261,79 +261,125 @@ export async function rebuildKpiMonthNow(input: {
   offset?: number
   maxClients?: number
   forceUnlock?: boolean
+  runId?: string
 }): Promise<{
   ok: boolean
   month: string
   processed: number
   wrote: number
+  removed?: number
+  errors?: number
   remaining: number
   offset: number
+  nextOffset?: number
+  applyOffset?: number
   total?: number
   paused?: boolean
+  runId?: string
+  status?: string
+  phase?: string
+  timings?: Record<string, number | string>
 }> {
-  return enqueueSerial(() => adminApi('/api/kpi-rebuild-month', input), 900)
+  return enqueueSerial(() => adminApi('/api/kpi-rebuild-month', input), 400)
+}
+
+export type RebuildProgress = {
+  processed: number
+  wrote: number
+  remaining: number
+  month: string
+  total?: number
+  removed?: number
+  errors?: number
+  status?: string
+  timings?: Record<string, number | string>
 }
 
 export async function rebuildKpiMonthUntilDone(input: {
   month: string
   forceUnlock?: boolean
-  onProgress?: (info: { processed: number; wrote: number; remaining: number; month: string }) => void
+  onProgress?: (info: RebuildProgress) => void
 }): Promise<{
   ok: boolean
   month: string
   processed: number
   wrote: number
   remaining: number
+  removed?: number
+  errors?: number
+  total?: number
 }> {
   let offset = 0
   let processed = 0
   let wrote = 0
+  let removed = 0
+  let errors = 0
   let remaining = 1
   let month = input.month
-  let maxClients = 4
-  let timeouts = 0
-  for (let i = 0; i < 50; i += 1) {
+  let runId = ''
+  let stall = 0
+  let lastMark = ''
+  for (let i = 0; i < 80; i += 1) {
+    let result
     try {
-      const result = await rebuildKpiMonthNow({
+      result = await rebuildKpiMonthNow({
         month: input.month,
         offset,
-        maxClients,
+        maxClients: 10,
         forceUnlock: input.forceUnlock,
+        runId: runId || undefined,
       })
-      processed += Number(result.processed) || 0
-      wrote += Number(result.wrote) || 0
-      remaining = Number(result.remaining) || 0
-      const nextOffset = Number(result.offset)
-      offset = Number.isFinite(nextOffset) ? nextOffset : offset + (Number(result.processed) || 0)
-      month = result.month || month
-      timeouts = 0
-      input.onProgress?.({ processed, wrote, remaining, month })
-      if (remaining <= 0) {
-        return { ok: true, month, processed, wrote, remaining: 0 }
-      }
-      if (result.paused) {
-        await new Promise((r) => setTimeout(r, 2500))
-      }
     } catch (err) {
       const code = String((err as { code?: string })?.code || '')
       const msg = err instanceof Error ? err.message : ''
+      if (/409|REBUILD_BUSY|уже идёт/i.test(`${code} ${msg}`)) {
+        throw new Error('Пересчёт уже идёт в другой вкладке. Дождитесь «Готово» там.')
+      }
       if (/423|MONTH_LOCKED|закрыт/i.test(`${code} ${msg}`)) throw err
-      const retryable = /504|502|503|500|не успел|RESOURCE_EXHAUSTED|Quota|занят/i.test(
-        `${code} ${msg}`,
-      )
-      if (!retryable || timeouts >= 10) throw err
-      timeouts += 1
-      maxClients = 2
-      input.onProgress?.({
-        processed,
-        wrote,
-        remaining: Math.max(remaining, 1),
-        month,
-      })
-      await new Promise((r) => setTimeout(r, 2500 * timeouts))
+      if (/504|502|503|не успел/i.test(`${code} ${msg}`) && i < 75) {
+        await new Promise((r) => setTimeout(r, 1500))
+        continue
+      }
+      throw err
+    }
+    runId = result.runId || runId
+    processed = Number(result.processed) || processed
+    wrote = Number(result.wrote) || wrote
+    removed = Number(result.removed) || removed
+    errors = Number(result.errors) || errors
+    remaining = Number(result.remaining) || 0
+    month = result.month || month
+    const next = Number(result.nextOffset)
+    if (Number.isFinite(next)) offset = next
+    input.onProgress?.({
+      processed,
+      wrote,
+      remaining,
+      month,
+      total: result.total,
+      removed,
+      errors,
+      status: result.status,
+      timings: result.timings,
+    })
+    if (result.status === 'done' || (remaining <= 0 && result.phase === 'done')) {
+      return { ok: true, month, processed, wrote, remaining: 0, removed, errors, total: result.total }
+    }
+    const mark = `${result.phase || ''}:${processed}:${result.applyOffset || 0}:${result.status || ''}`
+    if (result.status === 'listed') {
+      stall = 0
+    } else if (mark === lastMark) {
+      stall += 1
+    } else {
+      stall = 0
+    }
+    lastMark = mark
+    if (stall >= 2) {
+      const bits = result.timings ? JSON.stringify(result.timings) : ''
+      throw new Error(`Пересчёт не продвигается. ${bits}`)
     }
   }
-  return { ok: true, month, processed, wrote, remaining }
+  return { ok: true, month, processed, wrote, remaining, removed, errors }
 }
 
 /** Keep calling until every open lead for the month is processed. */

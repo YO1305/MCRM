@@ -193,6 +193,7 @@ export interface GroqActivityAnalysisResult {
   candidates?: number
   processed?: number
   remaining?: number
+  candidateIds?: string[]
   errors?: number
   lastError?: string
   code?: string
@@ -226,6 +227,7 @@ export async function runActivityAnalysisNow(input?: {
   maxClients?: number
   runStartedAt?: string
   timeBudgetMs?: number
+  candidateIds?: string[]
 }): Promise<GroqActivityAnalysisResult> {
   return adminApi<GroqActivityAnalysisResult>('/api/ai-activity-analysis', input || {})
 }
@@ -299,6 +301,7 @@ export async function runActivityAnalysisUntilDone(input?: {
   let stuck = 0
   let quotaTries = 0
   let lastRemaining = -1
+  let candidateIds: string[] | undefined
 
   for (let i = 0; i < 12; i += 1) {
     try {
@@ -306,6 +309,7 @@ export async function runActivityAnalysisUntilDone(input?: {
         force: true,
         month: input?.month,
         runStartedAt,
+        candidateIds,
         maxClients: 20,
         timeBudgetMs: 25000,
       })
@@ -314,6 +318,7 @@ export async function runActivityAnalysisUntilDone(input?: {
       errors += Number(result.errors) || 0
       if (result.lastError) lastError = result.lastError
       remaining = Number(result.remaining) || 0
+      if (result.candidateIds) candidateIds = result.candidateIds
       month = result.month || month
       input?.onProgress?.({ processed, remaining, month })
       if (remaining <= 0 && result.code !== 'QUOTA') {

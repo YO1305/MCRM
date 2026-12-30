@@ -403,7 +403,10 @@ async function runAnalysis() {
 
   const enabledSet = new Set(config.enabledForManagers || [])
   const pausedManagers = await loadPausedManagerIds(db, todayStr)
-  const clientsSnap = await db.collection('clients').get()
+  const clientsSnap = await db
+    .collection('clients')
+    .where('stage', 'not-in', [...FINAL_STAGES])
+    .get()
   const candidates = []
 
   for (const docSnap of clientsSnap.docs) {

@@ -1,11 +1,13 @@
 /**
  * Creates Auth user + Firestore /users/{uid} profile.
- * Run AFTER Auth (Email/Password) and Firestore are enabled in Console:
- *   node scripts/seed-admin.mjs
+ * Run AFTER Auth (Email/Password) and Firestore are enabled in Console.
+ * The profile is written with the Admin SDK (service account), because Firestore rules
+ * do not let a user give themselves the admin role:
+ *   node --env-file=.env.local scripts/seed-admin.mjs
  */
 import { initializeApp } from 'firebase/app'
 import { getAuth, createUserWithEmailAndPassword, updateProfile } from 'firebase/auth'
-import { getFirestore, doc, setDoc, serverTimestamp } from 'firebase/firestore'
+import { adminDb, serverTimestamp } from './lib/adminProfile.mjs'
 
 const email = process.env.ADMIN_EMAIL || 'admin@bahmal.uz'
 const password = process.env.ADMIN_PASSWORD || 'BahmalAdmin2026!'
@@ -27,12 +29,12 @@ if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
 
 const app = initializeApp(firebaseConfig)
 const auth = getAuth(app)
-const db = getFirestore(app)
+const db = adminDb()
 
 const cred = await createUserWithEmailAndPassword(auth, email, password)
 await updateProfile(cred.user, { displayName: name })
 
-await setDoc(doc(db, 'users', cred.user.uid), {
+await db.collection('users').doc(cred.user.uid).set({
   id: cred.user.uid,
   name,
   email,

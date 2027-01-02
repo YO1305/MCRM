@@ -38,11 +38,24 @@ service cloud.firestore {
         && (userDoc().role == 'viewer' || userDoc().position == 'viewer');
     }
 
+    // Свой профиль можно создать только обычным сотрудником без особых прав:
+    // без роли admin/head/viewer, без должности кроме assistant и без списка разделов.
+    function isSafeSelfProfile() {
+      return request.resource.data.keys().hasOnly([
+          'id', 'name', 'email', 'role', 'position', 'isActive', 'hasLogin', 'createdAt'
+        ])
+        && request.resource.data.get('role', 'employee') == 'employee'
+        && request.resource.data.get('position', 'assistant') == 'assistant';
+    }
+
     match /users/{userId} {
       allow read: if isSignedIn();
-      // Свой профиль при регистрации ИЛИ админ добавляет сотрудника в команду
+      // Свой профиль при регистрации (без повышения прав) ИЛИ админ добавляет сотрудника в команду
       allow create: if isSignedIn()
-        && (request.auth.uid == userId || isAdmin());
+        && (
+          isAdmin()
+          || (request.auth.uid == userId && isSafeSelfProfile())
+        );
       allow update, delete: if isAdmin();
     }
 
@@ -115,19 +128,40 @@ service cloud.firestore {
         || (isSignedIn() && resource.data.userId == request.auth.uid);
     }
 
+    // Поля зачёта KPI меняет только сервер (Admin SDK) или админ/начальник.
+    function kpiClientFields() {
+      return [
+        'kpiLeadCounted', 'kpiLeadMonth', 'kpiQualified', 'kpiQualifiedMonth',
+        'kpiQualifiedAt', 'kpiSignificantMoments', 'kpiQualificationReason',
+        'kpiManualIncluded', 'kpiManualMonth', 'kpiRulesVersion', 'kpiResumeDay',
+        'kpiClockStart', 'kpiOverrideBy', 'kpiOverrideAt', 'kpiLogId', 'kpiCounted'
+      ];
+    }
+
+    function canManageKpi() {
+      return isAdmin() || isHead();
+    }
+
+    function updateKeepsKpiFields() {
+      return canManageKpi()
+        || !request.resource.data.diff(resource.data).affectedKeys().hasAny(kpiClientFields());
+    }
+
     match /clients/{clientId} {
       allow read: if isAdmin()
         || isHead()
         || isViewer()
         || resource.data.assignedTo == request.auth.uid
         || resource.data.salesManagerId == request.auth.uid;
-      allow create: if isSignedIn() && !isViewer();
+      allow create: if isSignedIn() && !isViewer()
+        && (canManageKpi() || !request.resource.data.keys().hasAny(kpiClientFields()));
       allow update: if !isViewer()
         && (
           isAdmin()
           || resource.data.assignedTo == request.auth.uid
           || resource.data.salesManagerId == request.auth.uid
-        );
+        )
+        && updateKeepsKpiFields();
       allow delete: if isAdmin();
     }
 
@@ -149,7 +183,11 @@ service cloud.firestore {
 
     match /client_history/{historyId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && !isViewer();
+      // Автор = вошедший пользователь, время ставит сервер. Админ может писать «от имени»
+      // сотрудника в режиме просмотра от его лица.
+      allow create: if isSignedIn() && !isViewer()
+        && (request.resource.data.authorId == request.auth.uid || isAdmin())
+        && request.resource.data.createdAt == request.time;
       allow update, delete: if isAdmin();
     }
 
@@ -173,9 +211,36 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // Суммы выплат: только админ и начальник. Наблюдатель и менеджеры не читают.
     match /kpi_payroll/{docId} {
-      allow read: if isAdmin() || isHead() || isViewer();
+      allow read: if isAdmin() || isHead();
       allow write: if isAdmin() || isHead();
+    }
+
+    match /kpi_settings/{docId} {
+      allow read: if isAdmin() || isHead();
+      allow write: if isAdmin() || isHead();
+    }
+
+    // Общий отбор лидов: пишет только сервер, читают админ и начальник.
+    match /lead_events/{id} {
+      allow read: if isAdmin() || isHead();
+      allow write: if false;
+    }
+
+    match /lead_month/{id} {
+      allow read: if isAdmin() || isHead();
+      allow write: if false;
+    }
+
+    match /lead_kpi_state/{id} {
+      allow read: if isAdmin() || isHead();
+      allow write: if false;
+    }
+
+    match /job_runs/{id} {
+      allow read: if isAdmin() || isHead();
+      allow write: if false;
     }
 
     match /kpi_config/{docId} {

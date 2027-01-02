@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:firestore-rules": "npx -y firebase-tools@13.35.1 emulators:exec --only firestore --project demo-mcrm-rules \"node --test tests/firestoreRules.test.mjs\"",
+    "test:settings": "node --test tests/kpiSettings.test.ts",
     "test:report": "node --test tests/presentationReport.test.ts",
     "test:activity": "node --test tests/activityBatches.test.cjs",
     "test:kpi": "node --test shared/__tests__/kpiRules.test.js functions/__tests__/kpiRebuild.test.js functions/__tests__/kpiOverride.test.js",

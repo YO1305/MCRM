@@ -11,6 +11,9 @@ const {
   listStartCandidates,
   leadJobHealth,
   notifyStaleLeadJob,
+  saveManualDecision,
+  reviewMeta,
+  reviewPage,
   isQuotaError,
 } = require('../functions/leadShadow.js')
 
@@ -43,7 +46,7 @@ async function assertCaller(req) {
     err.status = 403
     throw err
   }
-  return { uid: decoded.uid }
+  return { uid: decoded.uid, name: data.name || '' }
 }
 
 export default async function handler(req, res) {
@@ -78,6 +81,26 @@ export default async function handler(req, res) {
     }
     if (action === 'start-save') {
       return res.status(200).json(await saveStartCounters(db, { items: body.items, uid: caller.uid, confirmRecalc: Boolean(body.confirmRecalc) }))
+    }
+    if (action === 'review-meta') {
+      return res.status(200).json(await reviewMeta(db, { month: String(body.month || '') }))
+    }
+    if (action === 'review-page') {
+      return res
+        .status(200)
+        .json(await reviewPage(db, { month: String(body.month || ''), afterId: body.afterId, limit: body.limit }))
+    }
+    if (action === 'decide') {
+      return res.status(200).json(
+        await saveManualDecision(db, {
+          clientId: String(body.clientId || ''),
+          month: String(body.month || ''),
+          decision: String(body.decision || ''),
+          reason: String(body.reason || ''),
+          uid: caller.uid,
+          userName: caller.name,
+        }),
+      )
     }
     if (action === 'run') {
       const result = await runLeadMonth(db, {

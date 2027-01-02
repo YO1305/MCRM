@@ -590,3 +590,69 @@ export const leadShadow = {
       confirmRecalc,
     }),
 }
+
+export interface LeadReviewEvent {
+  kind: string
+  strength: string
+  date: string
+  quote: string
+}
+
+export interface LeadReviewRow {
+  clientId: string
+  name: string
+  month: string
+  manager: { id: string | null; name: string; exact: boolean; note: string | null } | null
+  category: 'fabric' | 'finished' | 'europe' | 'unset'
+  qualified: boolean
+  review: string | null
+  rule: string
+  reason: string
+  status: 'Активный' | 'Ждём клиента' | 'Пассивный' | 'На паузе' | 'Закрыт'
+  paidMonths: number
+  cycle: number
+  events: LeadReviewEvent[]
+  ignored: LeadReviewEvent[]
+  ignoredCount: number
+  stage: string | null
+  waitStatus: string | null
+  asOf: string
+  manual: { decision: string; reason: string; by: string | null; byName: string; at: string } | null
+  needsRecalc: boolean
+  needsRecalcReason: string | null
+}
+
+export interface LeadReviewMeta {
+  ok: boolean
+  month: string
+  calculated: boolean
+  inProgress: boolean
+  closed: boolean
+  asOf: string | null
+  finishedAt: string | null
+  counters: Record<string, number> | null
+  needsStart: { clientId: string; name: string; manager: string; stage: string }[]
+  needsStartCount: number
+  needsPrevCount: number
+}
+
+export type LeadDecisionKind = 'include' | 'exclude' | 'confirm_cycle'
+
+export interface LeadReviewApi {
+  meta: (month: string) => Promise<LeadReviewMeta>
+  page: (month: string, afterId?: string | null) => Promise<{ rows: LeadReviewRow[]; nextAfterId: string | null }>
+  decide: (input: {
+    clientId: string
+    month: string
+    decision: LeadDecisionKind
+    reason: string
+  }) => Promise<{ ok: boolean; row: LeadReviewRow; recomputedMonths: number }>
+}
+
+/** Экран «Новый отбор»: данные идут через API, правила Firestore для него не нужны. */
+export const leadReviewApi: LeadReviewApi = {
+  meta: (month) => adminApi<LeadReviewMeta>('/api/lead-shadow', { action: 'review-meta', month }),
+  page: (month, afterId) =>
+    adminApi('/api/lead-shadow', { action: 'review-page', month, afterId: afterId || undefined }),
+  decide: (input) => adminApi('/api/lead-shadow', { action: 'decide', ...input }),
+}

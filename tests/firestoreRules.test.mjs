@@ -43,7 +43,7 @@ beforeEach(async () => {
     await setDoc(doc(admin, 'kpi_settings', 'payroll'), { marker: 1 })
     await setDoc(doc(admin, 'kpi_payroll', 'aygul_2026-11'), { marker: 1 })
     await setDoc(doc(admin, 'kpi_lead_log', 'l1'), { assignedTo: 'manager', month: '2026-11' })
-    for (const name of ['lead_events', 'lead_month', 'lead_kpi_state', 'job_runs']) {
+    for (const name of ['lead_events', 'lead_month', 'lead_kpi_state', 'lead_manual', 'job_runs']) {
       await setDoc(doc(admin, name, 'x1'), { marker: 1 })
     }
   })
@@ -164,7 +164,7 @@ describe('суммы выплат: kpi_settings и kpi_payroll', () => {
 })
 
 describe('новые коллекции общих правил', () => {
-  const names = ['lead_events', 'lead_month', 'lead_kpi_state', 'job_runs']
+  const names = ['lead_events', 'lead_month', 'lead_kpi_state', 'lead_manual', 'job_runs']
   test('читают админ и начальник', async () => {
     for (const name of names) {
       for (const uid of ['admin', 'head']) await assertSucceeds(getDocs(collection(db(uid), name)))

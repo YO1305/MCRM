@@ -263,6 +263,11 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /lead_manual/{id} {
+      allow read: if isAdmin() || isHead();
+      allow write: if false;
+    }
+
     match /job_runs/{id} {
       allow read: if isAdmin() || isHead();
       allow write: if false;

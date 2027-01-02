@@ -13,6 +13,7 @@ import { KpiSettingsPanel } from '@/components/kpi/KpiSettingsPanel'
 import { useKpiSettings } from '@/hooks/useKpiSettings'
 import { useLeadJobHealth } from '@/hooks/useLeadJobHealth'
 import { LeadShadowPanel } from '@/components/kpi/LeadShadowPanel'
+import { LeadReviewTab } from '@/components/kpi/LeadReviewTab'
 import { getKpiSettings } from '@/constants/kpiSettings'
 import { KpiHeadPanel } from '@/components/kpi/KpiHeadPanel'
 import { KpiDesignerPanel } from '@/components/kpi/KpiDesignerPanel'
@@ -81,7 +82,7 @@ function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory |
   return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
 }
 
-type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings' | 'shadow'
+type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings' | 'shadow' | 'review'
 
 export function KPI() {
   const { user, isAdmin, isHead, canWrite } = useAuth()
@@ -134,6 +135,7 @@ export function KPI() {
             ? [
                 ['leads', 'Айгуль / Кундуз'],
                 ['audit', 'Разбор лидов'],
+                ['review', 'Новый отбор (проверка)'],
                 ['head', 'Начальник'],
                 ['designer', 'Дизайнер'],
                 ['assistant', 'Ассистент'],
@@ -159,6 +161,7 @@ export function KPI() {
       {canSeeAmounts && activeTab === 'head' && <KpiHeadPanel month={month} />}
       {canSeeAmounts && activeTab === 'designer' && <KpiDesignerPanel month={month} />}
       {canSeeAmounts && activeTab === 'assistant' && <KpiAssistantPanel month={month} />}
+      {canSeeAmounts && activeTab === 'review' && <LeadReviewTab month={month} canDecide={canSeeAmounts} />}
       {canSeeAmounts && activeTab === 'shadow' && <LeadShadowPanel />}
       {canSeeAmounts && activeTab === 'settings' && (
         <KpiSettingsPanel

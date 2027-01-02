@@ -9,7 +9,9 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { KpiExplanation } from '@/components/kpi/KpiExplanation'
 import { KpiTeamGuide } from '@/components/kpi/KpiTeamGuide'
-import { KpiPasswordGate, isKpiUnlocked } from '@/components/kpi/KpiPasswordGate'
+import { KpiSettingsPanel } from '@/components/kpi/KpiSettingsPanel'
+import { useKpiSettings } from '@/hooks/useKpiSettings'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import { KpiHeadPanel } from '@/components/kpi/KpiHeadPanel'
 import { KpiDesignerPanel } from '@/components/kpi/KpiDesignerPanel'
 import { KpiAssistantPanel } from '@/components/kpi/KpiAssistantPanel'
@@ -20,7 +22,6 @@ import { LEAD_CATEGORIES } from '@/constants/clientMeta'
 import {
   KPI_ROLE_TEMPLATES,
   INSTAGRAM_TIERS,
-  INSTAGRAM_DIRECT_FIX,
   applySuggestedDealCounts,
   calculatePayroll,
   filterKpiLeadsForManager,
@@ -78,27 +79,27 @@ function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory |
   return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
 }
 
-type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant'
+type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings'
 
 export function KPI() {
-  const { user, isAdmin, canWrite } = useAuth()
+  const { user, isAdmin, isHead, canWrite } = useAuth()
+  const canSeeAmounts = isAdmin || isHead
   const { users } = useUsers(true)
+  const kpiSettings = useKpiSettings(canSeeAmounts, user)
   const { clients } = useClients()
   const [month, setMonth] = useState(getPayrollMonth())
   const [role, setRole] = useState<KpiPayrollRole>('aygul')
-  const [deptTab, setDeptTab] = useState<DeptTab>('leads')
-  const [unlocked, setUnlocked] = useState(isKpiUnlocked)
-
-  if (!unlocked) {
-    return <KpiPasswordGate onUnlock={() => setUnlocked(true)} />
-  }
+  const [deptTab, setDeptTab] = useState<DeptTab>(canSeeAmounts ? 'leads' : 'audit')
+  const activeTab: DeptTab = canSeeAmounts ? deptTab : 'audit'
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold text-text">KPI отдела маркетинга</h1>
         <p className="mt-1 text-sm text-muted">
-          Пароль уже введён на эту сессию. Раздел виден начальнику, админу и наблюдателю.
+          {canSeeAmounts
+            ? 'Раздел виден начальнику, админу и наблюдателю. Наблюдатель видит только разбор лидов, без сумм.'
+            : 'Разбор KPI-лидов. Суммы выплат для наблюдателя недоступны.'}
         </p>
       </div>
       <select
@@ -112,21 +113,30 @@ export function KPI() {
           </option>
         ))}
       </select>
+      {canSeeAmounts && !kpiSettings.loading && !kpiSettings.configured && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Суммы выплат не заданы, расчёты зарплаты показывают нули. Откройте вкладку «Настройки
+          выплат» и введите значения.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {(
-          [
-            ['leads', 'Айгуль / Кундуз'],
-            ['audit', 'Разбор лидов'],
-            ['head', 'Начальник'],
-            ['designer', 'Дизайнер'],
-            ['assistant', 'Ассистент'],
-          ] as const
+          (canSeeAmounts
+            ? [
+                ['leads', 'Айгуль / Кундуз'],
+                ['audit', 'Разбор лидов'],
+                ['head', 'Начальник'],
+                ['designer', 'Дизайнер'],
+                ['assistant', 'Ассистент'],
+                ['settings', 'Настройки выплат'],
+              ]
+            : [['audit', 'Разбор лидов']]) as readonly (readonly [DeptTab, string])[]
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
             className={`rounded-lg px-3 py-1.5 text-sm ${
-              deptTab === id ? 'bg-secondary text-white' : 'bg-background text-muted'
+              activeTab === id ? 'bg-secondary text-white' : 'bg-background text-muted'
             }`}
             onClick={() => setDeptTab(id)}
           >
@@ -135,11 +145,20 @@ export function KPI() {
         ))}
       </div>
 
-      {deptTab === 'audit' && <KpiLeadAudit clients={clients} initialMonth={month} />}
-      {deptTab === 'head' && <KpiHeadPanel month={month} />}
-      {deptTab === 'designer' && <KpiDesignerPanel month={month} />}
-      {deptTab === 'assistant' && <KpiAssistantPanel month={month} />}
-      {deptTab === 'leads' && (
+      {activeTab === 'audit' && <KpiLeadAudit clients={clients} initialMonth={month} />}
+      {canSeeAmounts && activeTab === 'head' && <KpiHeadPanel month={month} />}
+      {canSeeAmounts && activeTab === 'designer' && <KpiDesignerPanel month={month} />}
+      {canSeeAmounts && activeTab === 'assistant' && <KpiAssistantPanel month={month} />}
+      {canSeeAmounts && activeTab === 'settings' && (
+        <KpiSettingsPanel
+          settings={kpiSettings.settings}
+          configured={kpiSettings.configured}
+          saving={kpiSettings.saving}
+          error={kpiSettings.error}
+          onSave={kpiSettings.save}
+        />
+      )}
+      {canSeeAmounts && activeTab === 'leads' && (
         <KpiPayrollPage
           month={month}
           setMonth={setMonth}
@@ -891,7 +910,7 @@ function KpiPayrollPage({
                         <option value="">нет бонуса</option>
                         {INSTAGRAM_TIERS.map((t) => (
                           <option key={t.id} value={t.id}>
-                            {t.label} → {formatKpiMoney(t.bonus)}
+                            {t.label} → {formatKpiMoney(getKpiSettings().instagramBonuses[t.id])}
                           </option>
                         ))}
                       </select>
@@ -927,7 +946,7 @@ function KpiPayrollPage({
                           checked={draft.instagramDirectFix}
                           onChange={(e) => patch({ instagramDirectFix: e.target.checked })}
                         />
-                        {formatKpiMoney(INSTAGRAM_DIRECT_FIX)}
+                        {formatKpiMoney(getKpiSettings().instagramDirectFix)}
                       </label>
                     </td>
                     <td className="py-2 font-semibold">

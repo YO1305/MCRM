@@ -1,7 +1,8 @@
 import { Card } from '@/components/ui/Card'
 import { CertChecks, Money, NumField } from '@/components/kpi/KpiFields'
 import { KpiApprovalBar } from '@/components/kpi/KpiApprovalBar'
-import { HEAD_KPI_FUND, HEAD_SALARY, calcHead, formatPct } from '@/constants/kpiDeptPayroll'
+import { calcHead, formatPct } from '@/constants/kpiDeptPayroll'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import { useAuth } from '@/hooks/useAuth'
 import { useKpiDeptPayroll } from '@/hooks/useKpiDeptPayroll'
 import { useHeadKpiLinks } from '@/hooks/useHeadKpiLinks'
@@ -37,7 +38,7 @@ export function KpiHeadPanel({ month }: { month: string }) {
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">Начальник отдела маркетинга</h2>
         <p className="text-sm text-muted">
-          Оклад {HEAD_SALARY} · фонд KPI {HEAD_KPI_FUND} тыс сум. Итог = фикса + KPI + выставки + 30%
+          Оклад {getKpiSettings().salaries.head} · фонд KPI {getKpiSettings().kpiFunds.head} тыс сум. Итог = фикса + KPI + выставки + 30%
           сертификатов.
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -193,7 +194,9 @@ export function KpiHeadPanel({ month }: { month: string }) {
               {head.exhibitions.map((row, i) => (
                 <tr key={row.id} className="border-t border-gray-50">
                   <td className="py-2">{row.name}</td>
-                  <td>{row.type === 'international' ? 'Международная · 3500' : 'Региональная · 1500'}</td>
+                  <td>{row.type === 'international'
+                      ? `Международная · ${getKpiSettings().exhibitionBonuses.international}`
+                      : `Региональная · ${getKpiSettings().exhibitionBonuses.regional}`}</td>
                   <td>
                     <input
                       type="checkbox"
@@ -207,7 +210,15 @@ export function KpiHeadPanel({ month }: { month: string }) {
                     />
                   </td>
                   <td>
-                    <Money value={row.done ? (row.type === 'international' ? 3500 : 1500) : 0} />
+                    <Money
+                      value={
+                        row.done
+                          ? row.type === 'international'
+                            ? getKpiSettings().exhibitionBonuses.international
+                            : getKpiSettings().exhibitionBonuses.regional
+                          : 0
+                      }
+                    />
                   </td>
                 </tr>
               ))}
@@ -277,7 +288,7 @@ export function KpiHeadPanel({ month }: { month: string }) {
           На руки: <Money value={r.total} />
         </p>
         <p className="mt-1 text-xs text-muted">
-          Пример: фикса {HEAD_SALARY} + KPI до {HEAD_KPI_FUND} × 1,5 + выставки.
+          Пример: фикса {getKpiSettings().salaries.head} + KPI до {getKpiSettings().kpiFunds.head} × 1,5 + выставки.
         </p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
         <div className="mt-3">

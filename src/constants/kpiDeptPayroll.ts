@@ -1,4 +1,5 @@
 import { kpiCoefficient } from '@/constants/kpiPayroll'
+import { getKpiSettings, type KpiPayrollSettings } from '@/constants/kpiSettings'
 import type {
   AssistantPayrollInput,
   CertificateFlags,
@@ -7,19 +8,6 @@ import type {
   ExhibitionRow,
   HeadPayrollInput,
 } from '@/types/kpiDeptPayroll.types'
-
-export const HEAD_SALARY = 5000
-export const HEAD_KPI_FUND = 4500
-export const DESIGNER_SALARY = 3025
-export const ASSISTANT_SALARY = 3000
-
-export const CERT_TARIFFS = {
-  iso: 300,
-  betterWork: 2000,
-  oekoFabric: 2000,
-  oekoGp: 2000,
-  bsci: 3000,
-} as const
 
 export const CERT_SHARE_ASSISTANT = 0.7
 export const CERT_SHARE_HEAD = 0.3
@@ -100,7 +88,12 @@ export function safeRatio(fact: number, plan: number): number {
   return fact / plan
 }
 
-export function certPayout(flags: CertificateFlags, share: number): number {
+export function certPayout(
+  flags: CertificateFlags,
+  share: number,
+  settings: KpiPayrollSettings = getKpiSettings(),
+): number {
+  const CERT_TARIFFS = settings.certTariffs
   let sum = 0
   if (flags.iso) sum += CERT_TARIFFS.iso
   if (flags.betterWork) sum += CERT_TARIFFS.betterWork
@@ -110,8 +103,9 @@ export function certPayout(flags: CertificateFlags, share: number): number {
   return sum * share
 }
 
-export function calcHead(input: HeadPayrollInput) {
-  const fixa = HEAD_SALARY * safeRatio(input.daysFact, input.daysPlan)
+export function calcHead(input: HeadPayrollInput, settings: KpiPayrollSettings = getKpiSettings()) {
+  const HEAD_KPI_FUND = settings.kpiFunds.head
+  const fixa = settings.salaries.head * safeRatio(input.daysFact, input.daysPlan)
   const c = input.company
   const companyScore =
     0.6 * safeRatio(c.bizFact, c.bizPlan) +
@@ -128,10 +122,16 @@ export function calcHead(input: HeadPayrollInput) {
   const teamPay = HEAD_KPI_FUND * 0.35 * teamCoeff
   const kpiTotal = companyPay + milePay + teamPay
   const expo = input.exhibitions.reduce(
-    (s, row) => s + (row.done ? (row.type === 'international' ? 3500 : 1500) : 0),
+    (s, row) =>
+      s +
+      (row.done
+        ? row.type === 'international'
+          ? settings.exhibitionBonuses.international
+          : settings.exhibitionBonuses.regional
+        : 0),
     0,
   )
-  const certs = certPayout(input.certificates, CERT_SHARE_HEAD)
+  const certs = certPayout(input.certificates, CERT_SHARE_HEAD, settings)
   return {
     fixa,
     companyScore,
@@ -149,16 +149,17 @@ export function calcHead(input: HeadPayrollInput) {
   }
 }
 
-export function calcDesigner(input: DesignerPayrollInput) {
-  const fixa = DESIGNER_SALARY * safeRatio(input.daysFact, input.daysPlan)
-  const videosPay = 100 * input.videos
-  const catalogPay = 1000 * input.catalogs
+export function calcDesigner(input: DesignerPayrollInput, settings: KpiPayrollSettings = getKpiSettings()) {
+  const rates = settings.designerRates
+  const fixa = settings.salaries.designer * safeRatio(input.daysFact, input.daysPlan)
+  const videosPay = rates.video * input.videos
+  const catalogPay = rates.catalog * input.catalogs
   const mpRatio = safeRatio(input.mpCards, 15)
-  const mpPay = 1000 * mpRatio
+  const mpPay = rates.mpCards * mpRatio
   const newsRatio = safeRatio(input.siteNews, 4)
   const productsRatio = safeRatio(input.siteProducts, 2)
   const siteRatio = (newsRatio + productsRatio) / 2
-  const sitePay = 1000 * siteRatio
+  const sitePay = rates.site * siteRatio
   const extra = videosPay + catalogPay + mpPay + sitePay
   return {
     fixa,
@@ -175,9 +176,9 @@ export function calcDesigner(input: DesignerPayrollInput) {
   }
 }
 
-export function calcAssistant(input: AssistantPayrollInput) {
-  const fixa = ASSISTANT_SALARY * safeRatio(input.daysFact, input.daysPlan)
-  const certs = certPayout(input.certificates, CERT_SHARE_ASSISTANT)
+export function calcAssistant(input: AssistantPayrollInput, settings: KpiPayrollSettings = getKpiSettings()) {
+  const fixa = settings.salaries.assistant * safeRatio(input.daysFact, input.daysPlan)
+  const certs = certPayout(input.certificates, CERT_SHARE_ASSISTANT, settings)
   const subsidy = input.subsidy || 0
   return { fixa, certs, subsidy, extra: certs + subsidy, total: fixa + certs + subsidy }
 }

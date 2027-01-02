@@ -464,7 +464,6 @@ export function useClients() {
     }
 
     if (willPause) {
-      patch.kpiQualified = false
       patch.activityLabel = 'paused'
       patch.activityReason = 'На паузе — не трогаем'
     }

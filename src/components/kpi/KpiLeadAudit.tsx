@@ -274,8 +274,16 @@ export function KpiLeadAudit({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={explanation.counted ? 'success' : 'danger'}>
-                {explanation.counted ? 'Засчитан' : 'Не засчитан'}
+              <Badge
+                variant={
+                  explanation.dirtyLog ? 'warning' : explanation.counted ? 'success' : 'danger'
+                }
+              >
+                {explanation.dirtyLog
+                  ? 'В журнале, не по правилам'
+                  : explanation.counted
+                    ? 'Засчитан'
+                    : 'Не засчитан'}
               </Badge>
               {isAdmin && (
                 <KpiOverrideButtons
@@ -306,7 +314,7 @@ export function KpiLeadAudit({
           <div className="grid gap-2 sm:grid-cols-3">
             <div className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-center">
               <p className="text-2xl font-semibold text-gray-900">{explanation.managerWorkCount}</p>
-              <p className="text-xs text-gray-500">рабочих записей (активный)</p>
+              <p className="text-xs text-gray-500">рабочих записей (это ещё не KPI)</p>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-center">
               <p className="text-2xl font-semibold text-emerald-800">{explanation.leadStepCount}</p>

@@ -1,7 +1,8 @@
 import { Card } from '@/components/ui/Card'
 import { CertChecks, Money, NumField } from '@/components/kpi/KpiFields'
 import { KpiApprovalBar } from '@/components/kpi/KpiApprovalBar'
-import { ASSISTANT_SALARY, calcAssistant } from '@/constants/kpiDeptPayroll'
+import { calcAssistant } from '@/constants/kpiDeptPayroll'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import { useAuth } from '@/hooks/useAuth'
 import { useKpiDeptPayroll } from '@/hooks/useKpiDeptPayroll'
 import type { AssistantPayrollInput } from '@/types/kpiDeptPayroll.types'
@@ -69,7 +70,7 @@ export function KpiAssistantPanel({ month }: { month: string }) {
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">Ассистент отдела маркетинга</h2>
         <p className="text-sm text-muted">
-          Нет фонда KPI. Оклад {ASSISTANT_SALARY} + 70% тарифа сертификатов + субсидия (вручную).
+          Нет фонда KPI. Оклад {getKpiSettings().salaries.assistant} + 70% тарифа сертификатов + субсидия (вручную).
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <NumField
@@ -91,7 +92,7 @@ export function KpiAssistantPanel({ month }: { month: string }) {
       <Card className="space-y-3">
         <h3 className="font-semibold">Сертификаты · доля ассистента 70%</h3>
         <p className="text-xs text-muted">
-          ISO 210 · Better Work 1 400 · Oeko Tex 1 400 · BSCI 2 100. Отметьте полученные за месяц.
+          Отметьте полученные за месяц. Тарифы задаются во вкладке «Настройки выплат».
         </p>
         <CertChecks
           value={assistant.certificates}

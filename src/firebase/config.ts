@@ -1,6 +1,10 @@
 import { initializeApp } from 'firebase/app'
 import { getAuth } from 'firebase/auth'
-import { initializeFirestore } from 'firebase/firestore'
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore'
 import { getStorage } from 'firebase/storage'
 
 // Env values may contain stray whitespace when pasted into Vercel — always trim.
@@ -22,8 +26,11 @@ export const app = initializeApp(firebaseConfig)
 export const auth = getAuth(app)
 
 // Long polling is more reliable on some networks than WebChannel.
+// The IndexedDB cache lets listeners resume after a reload and bill only changed documents
+// (instead of re-reading every client on each page load), which saves the daily read quota.
 export const db = initializeFirestore(app, {
   experimentalForceLongPolling: true,
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 })
 
 export const storage = getStorage(app)

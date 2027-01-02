@@ -1,7 +1,8 @@
 import { Card } from '@/components/ui/Card'
 import { Money, NumField } from '@/components/kpi/KpiFields'
 import { KpiApprovalBar } from '@/components/kpi/KpiApprovalBar'
-import { DESIGNER_SALARY, calcDesigner, formatPct } from '@/constants/kpiDeptPayroll'
+import { calcDesigner, formatPct } from '@/constants/kpiDeptPayroll'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import { useAuth } from '@/hooks/useAuth'
 import { useKpiDeptPayroll } from '@/hooks/useKpiDeptPayroll'
 import type { DesignerPayrollInput } from '@/types/kpiDeptPayroll.types'
@@ -25,7 +26,7 @@ export function KpiDesignerPanel({ month }: { month: string }) {
       <Card className="space-y-3">
         <h2 className="text-base font-semibold">Графический дизайнер</h2>
         <p className="text-sm text-muted">
-          Нет фонда KPI и ступеней. Оклад {DESIGNER_SALARY} + сдельные доплаты. Ролики и каталог — за
+          Нет фонда KPI и ступеней. Оклад {getKpiSettings().salaries.designer} + сдельные доплаты. Ролики и каталог — за
           штуку без потолка. Маркетплейс и сайт — тариф × % выполнения плана.
         </p>
         <div className="grid gap-3 sm:grid-cols-2">

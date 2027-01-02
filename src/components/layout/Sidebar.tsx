@@ -40,6 +40,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/crm', label: 'CRM', icon: Users, section: 'crm' },
   { to: '/contacts', label: 'База', icon: BookUser, section: 'contacts' },
   { to: '/kpi', label: 'KPI', icon: BarChart3, section: 'kpi' },
+  { to: '/presentation-report', label: 'Отчёт презентации', icon: FileText, section: 'presentation_report' },
   { to: '/design', label: 'Дизайн', icon: Palette, section: 'design' },
   { to: '/catalogue', label: 'Каталог и КП', icon: BookOpen, section: 'catalogue' },
   { to: '/shops', label: 'Магазины', icon: ShoppingBag, section: 'shops', end: true },

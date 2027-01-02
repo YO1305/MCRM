@@ -62,7 +62,7 @@ const emptySales = {
 }
 
 export function useClients() {
-  const { user, isAdmin, isRealAdmin } = useAuth()
+  const { user, isAdmin, isRealAdmin, isHead, isViewer, canWrite } = useAuth()
   const [clients, setClients] = useState<Client[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -76,7 +76,7 @@ export function useClients() {
 
     setLoading(true)
 
-    if (isAdmin || user.position === 'head') {
+    if (isAdmin || isHead || isViewer) {
       return subscribeToCollection<Client>(
         'clients',
         [],
@@ -140,13 +140,14 @@ export function useClients() {
       unsubLead()
       unsubSales()
     }
-  }, [user, isAdmin, user?.position])
+  }, [user, isAdmin, isHead, isViewer, user?.position])
 
   async function createClient(
     input: ClientInput,
     assignee: { id: string; name: string },
   ) {
     if (!user) throw new Error('Not authenticated')
+    if (!canWrite) throw new Error('Наблюдатель не может создавать карточки')
     if (!input.country) throw new Error('Country required')
     const products = normalizeProducts(input.products)
     if (!products.length) throw new Error('Products required')
@@ -251,6 +252,15 @@ export function useClients() {
       categories: LeadCategory[]
       openedDate: string | null
       openedMonth: string | null
+      salesHandoverDate: string | null
+      expectedAmount: number | null
+      expectedCurrency: string | null
+      expectedQty: number | null
+      expectedUnit: string | null
+      salesStatus: string | null
+      orderAmount: number | null
+      probability: number | null
+      rejectReason: string | null
     }>,
     opts?: { previousStage?: ClientStage },
   ) {
@@ -262,6 +272,16 @@ export function useClients() {
       data.products !== undefined ? normalizeProducts(data.products) : client?.products || []
 
     const patch: Record<string, unknown> = { ...data }
+    const openedChanged =
+      data.openedDate !== undefined && data.openedDate !== client?.openedDate
+    const resumeChanged =
+      'workResumedDate' in data &&
+      data.workResumedDate !== (client as { workResumedDate?: string | null } | undefined)?.workResumedDate
+    if ((openedChanged || resumeChanged) && !isAdmin) {
+      delete patch.openedDate
+      delete patch.openedMonth
+      delete patch.workResumedDate
+    }
     if (data.country !== undefined || data.products !== undefined) {
       const cats = resolveKpiCategories(nextCountry, nextProducts)
       patch.categories = cats
@@ -283,6 +303,20 @@ export function useClients() {
     )
 
     await updateDocument('clients', clientId, patch)
+
+    if (isAdmin && (openedChanged || resumeChanged)) {
+      await createDocument('client_history', {
+        clientId,
+        type: 'system',
+        text: openedChanged
+          ? `Админ сменил дату открытия: ${client?.openedDate || '—'} → ${data.openedDate || '—'}`
+          : `Админ сменил дату снятия паузы`,
+        fromStage: null,
+        toStage: null,
+        authorId: user.id,
+        authorName: user.name,
+      })
+    }
 
     if (data.stage && opts?.previousStage && data.stage !== opts.previousStage) {
       await createDocument('client_history', {
@@ -394,6 +428,7 @@ export function useClients() {
         salesDepartment: data.salesDepartment,
         salesManagerId: data.salesManagerId,
         salesManagerName: data.salesManagerName,
+        ...(client?.salesHandoverDate ? {} : { salesHandoverDate: todayISO() }),
       }),
     )
     await createDocument('client_history', {
@@ -429,7 +464,6 @@ export function useClients() {
     }
 
     if (willPause) {
-      patch.kpiQualified = false
       patch.activityLabel = 'paused'
       patch.activityReason = 'На паузе — не трогаем'
     }
@@ -471,6 +505,16 @@ export function useClients() {
         clientId,
         type: 'wait_status',
         text: `Пауза снята. Отсчёт работы и KPI с ${today}.`,
+        fromStage: null,
+        toStage: null,
+        authorId: user.id,
+        authorName: user.name,
+      })
+    } else if (client?.waitStatus) {
+      await createDocument('client_history', {
+        clientId,
+        type: 'wait_status',
+        text: 'Статус снят',
         fromStage: null,
         toStage: null,
         authorId: user.id,

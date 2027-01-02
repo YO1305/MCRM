@@ -20,6 +20,11 @@ function fail(message) {
   process.exit(1)
 }
 
+if (process.env.SKIP_FIRESTORE_RULES === '1') {
+  skip('SKIP_FIRESTORE_RULES=1')
+  process.exit(0)
+}
+
 const vercelEnv = process.env.VERCEL_ENV || ''
 if (vercelEnv && vercelEnv !== 'production') {
   skip(`Vercel ${vercelEnv}, only production publishes rules`)
@@ -42,7 +47,12 @@ try {
   fail('FIREBASE_SERVICE_ACCOUNT_JSON: невалидный JSON')
 }
 
-const rulesPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'firestore.rules')
+// FIRESTORE_RULES_FILE: например firestore-rules/A-kpi-settings-only.rules (правила А)
+const rulesPath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  process.env.FIRESTORE_RULES_FILE || 'firestore.rules',
+)
 const content = readFileSync(rulesPath, 'utf8')
 if (!content.includes('match /shops/{id}')) {
   fail('firestore.rules без раздела shops — отказ')

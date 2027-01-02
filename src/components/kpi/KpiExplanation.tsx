@@ -1,9 +1,11 @@
 import { KPI_COEFFICIENT_ROWS, KPI_EXPLAIN_GENERAL, KPI_ROLE_TEMPLATES } from '@/constants/kpiPayroll'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import type { KpiPayrollRole } from '@/types/kpiPayroll.types'
 import { Card } from '@/components/ui/Card'
 
 export function KpiExplanation({ role }: { role: KpiPayrollRole }) {
   const tpl = KPI_ROLE_TEMPLATES[role]
+  const money = getKpiSettings()
   return (
     <Card className="space-y-4 bg-slate-50/80">
       <div>
@@ -11,8 +13,8 @@ export function KpiExplanation({ role }: { role: KpiPayrollRole }) {
         <h2 className="mt-1 text-base font-semibold text-text">{KPI_EXPLAIN_GENERAL.title}</h2>
         <p className="mt-1 text-sm font-medium text-secondary">{KPI_EXPLAIN_GENERAL.formula}</p>
         <p className="mt-1 text-xs text-muted">
-          {tpl.shortName}: оклад {tpl.salary.toLocaleString('ru-RU')} тыс сум · фонд KPI{' '}
-          {tpl.kpiFund.toLocaleString('ru-RU')} тыс сум. Все суммы в тысячах сум, как в Excel.
+          {tpl.shortName}: оклад {money.salaries[role].toLocaleString('ru-RU')} тыс сум · фонд KPI{' '}
+          {money.kpiFunds[role].toLocaleString('ru-RU')} тыс сум. Все суммы в тысячах сум, как в Excel.
         </p>
       </div>
 
@@ -52,8 +54,8 @@ export function KpiExplanation({ role }: { role: KpiPayrollRole }) {
       {role === 'aygul' ? (
         <p className="text-xs leading-relaxed text-muted">
           У Айгуль четвёртый показатель — контроль SMM, плюс бонусы: оборот магазина (филиал /
-          Instagram, одна ступень), доля от чистых онлайн-продаж через Direct (4–7 %) и фикса Direct
-          500 тыс. Шоурум в её KPI-фонд не входит.
+          Instagram, одна ступень), доля от чистых онлайн-продаж через Direct и фикса Direct.
+          Шоурум в её KPI-фонд не входит.
         </p>
       ) : (
         <p className="text-xs leading-relaxed text-muted">

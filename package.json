@@ -7,6 +7,13 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:firestore-rules": "npx -y firebase-tools@13.35.1 emulators:exec --only firestore --project demo-mcrm-rules \"node --test tests/firestoreRules.test.mjs tests/firestoreRulesStages.test.mjs\"",
+    "test:rules": "node --test shared/__tests__/leadRules.test.js shared/__tests__/leadRulesStep41.test.js",
+    "test:lead-shadow": "node --test functions/__tests__/leadShadow.test.js functions/__tests__/leadShadowStep4.test.js",
+    "test:settings": "node --test tests/kpiSettings.test.ts",
+    "test:report": "node --test tests/presentationReport.test.ts",
+    "test:activity": "node --test tests/activityBatches.test.cjs",
+    "test:kpi": "node --test shared/__tests__/kpiRules.test.js functions/__tests__/kpiRebuild.test.js functions/__tests__/kpiOverride.test.js",
     "preview": "vite preview",
     "seed:admin": "node --env-file=.env.local scripts/seed-admin.mjs",
     "seed:team": "node --env-file=.env.local scripts/seed-team.mjs",
@@ -24,6 +31,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^24.13.2",
     "@types/react": "^19.2.17",

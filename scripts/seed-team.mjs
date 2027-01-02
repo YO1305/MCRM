@@ -10,7 +10,7 @@ import {
   updateProfile,
   signOut,
 } from 'firebase/auth'
-import { getFirestore, doc, setDoc, serverTimestamp } from 'firebase/firestore'
+import { adminDb, serverTimestamp } from './lib/adminProfile.mjs'
 
 const firebaseConfig = {
   apiKey: process.env.VITE_FIREBASE_API_KEY,
@@ -61,7 +61,7 @@ const team = [
 
 const app = initializeApp(firebaseConfig)
 const auth = getAuth(app)
-const db = getFirestore(app)
+const db = adminDb()
 
 for (const member of team) {
   try {
@@ -75,8 +75,7 @@ for (const member of team) {
     }
 
     await updateProfile(cred.user, { displayName: member.name })
-    await setDoc(
-      doc(db, 'users', cred.user.uid),
+    await db.collection('users').doc(cred.user.uid).set(
       {
         id: cred.user.uid,
         name: member.name,

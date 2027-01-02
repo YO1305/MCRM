@@ -38,11 +38,11 @@ export function CertChecks({
   disabled?: boolean
 }) {
   const items: { key: keyof CertificateFlags; label: string }[] = [
-    { key: 'iso', label: 'ISO (300)' },
-    { key: 'betterWork', label: 'Better Work (2 000)' },
-    { key: 'oekoFabric', label: 'Oeko Tex ткань (2 000)' },
-    { key: 'oekoGp', label: 'Oeko Tex ГП (2 000)' },
-    { key: 'bsci', label: 'BSCI (3 000)' },
+    { key: 'iso', label: 'ISO' },
+    { key: 'betterWork', label: 'Better Work' },
+    { key: 'oekoFabric', label: 'Oeko Tex ткань' },
+    { key: 'oekoGp', label: 'Oeko Tex ГП' },
+    { key: 'bsci', label: 'BSCI' },
   ]
   return (
     <div className="flex flex-wrap gap-3">

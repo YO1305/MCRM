@@ -1,6 +1,7 @@
 const { FieldValue } = require('firebase-admin/firestore')
 const Groq = require('groq-sdk')
-const { qualifyLeadForKpi, testKpiQualification, DEFAULT_KPI_PROMPT, DEFAULT_MIN_MOMENTS, resolveActiveMonths } = require('./kpiQualifier')
+const { qualifyLeadForKpi, testKpiQualification, DEFAULT_KPI_PROMPT, DEFAULT_MIN_MOMENTS } = require('./kpiQualifier')
+const { activeMonthsFromOpened } = require('../shared/kpiRules.cjs')
 
 const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
 const REQUEST_DELAY_MS = 0
@@ -303,12 +304,23 @@ async function loadConfig(db) {
   }
 }
 
+function monthBounds(month) {
+  const [y, m] = String(month).split('-').map(Number)
+  const day = 86400000
+  const start = new Date(Date.UTC(y, m - 1, 1) - day)
+  const end = new Date(Date.UTC(y, m, 1) + day)
+  return { start, end }
+}
+
 async function loadMonthHistory(db, clientId, month) {
   let snap
   try {
+    const { start, end } = monthBounds(month)
     snap = await db
       .collection('client_history')
       .where('clientId', '==', clientId)
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', end)
       .orderBy('createdAt', 'desc')
       .limit(80)
       .get()
@@ -534,20 +546,39 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
     }
   }
 
-  const clientsSnap = await db.collection('clients').get()
-  const candidates = []
-  for (const docSnap of clientsSnap.docs) {
-    const client = { id: docSnap.id, ...docSnap.data() }
-    if (FINAL_STAGES.has(client.stage)) continue
-    if (runStartedAt) {
-      if (alreadyDoneThisRun(client, month, runStartedAt)) continue
-    } else if (!options.force && alreadyAnalyzedToday(client, todayStr, month)) {
-      continue
-    }
-    candidates.push(client)
+  const isCandidate = (client) => {
+    if (FINAL_STAGES.has(client.stage)) return false
+    if (runStartedAt) return !alreadyDoneThisRun(client, month, runStartedAt)
+    if (!options.force && alreadyAnalyzedToday(client, todayStr, month)) return false
+    return true
   }
 
-  const batch = candidates.slice(0, maxClients)
+  // One scan of open leads per run; later batches get their ids back and read only that batch.
+  let queueIds
+  let batchClients
+  if (Array.isArray(options.candidateIds)) {
+    queueIds = options.candidateIds.map(String)
+    const ids = queueIds.slice(0, maxClients)
+    const snaps = ids.length
+      ? await db.getAll(...ids.map((id) => db.collection('clients').doc(id)))
+      : []
+    batchClients = snaps.filter((d) => d.exists).map((d) => ({ id: d.id, ...d.data() }))
+  } else {
+    const openSnap = await db
+      .collection('clients')
+      .where('stage', 'not-in', [...FINAL_STAGES])
+      .get()
+    const open = openSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter(isCandidate)
+    queueIds = open.map((c) => c.id)
+    batchClients = open.slice(0, maxClients)
+  }
+  const candidates = batchClients.filter(isCandidate)
+  const handled = new Set(batchClients.filter((c) => !isCandidate(c)).map((c) => c.id))
+  for (const id of queueIds.slice(0, maxClients)) {
+    if (!batchClients.some((c) => c.id === id)) handled.add(id)
+  }
+
+  const batch = candidates
   let processed = 0
   let errors = 0
   let lastError = ''
@@ -560,6 +591,7 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
         client.id,
       )
       processed += 1
+      handled.add(client.id)
     } catch (error) {
       console.error(`Activity analysis error for ${client.id}:`, error)
       lastError = error?.message || String(error)
@@ -609,6 +641,7 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
           updatedAt: FieldValue.serverTimestamp(),
         })
         processed += 1
+        handled.add(client.id)
       } catch (writeErr) {
         errors += 1
         lastError = writeErr?.message || lastError
@@ -617,12 +650,14 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
     }
   }
 
-  if (Date.now() < deadline) {
-    for (const docSnap of clientsSnap.docs) {
+  const remainingIds = queueIds.filter((id) => !handled.has(id))
+
+  if (remainingIds.length === 0 && Date.now() < deadline) {
+    const dealsSnap = await db.collection('clients').where('stage', '==', 'deal').get()
+    for (const docSnap of dealsSnap.docs) {
       if (Date.now() > deadline) break
       const client = { id: docSnap.id, ...docSnap.data() }
-      if (client.stage !== 'deal') continue
-      if (resolveActiveMonths(client, month) !== 1) continue
+      if (activeMonthsFromOpened(client, month) !== 1) continue
       try {
         await qualifyLeadForKpi(db, groqClient, client, [], config, month, options)
       } catch (err) {
@@ -634,9 +669,10 @@ async function runActivityAnalysis(db, apiKey, options = {}) {
   return {
     ok: true,
     month,
-    candidates: candidates.length,
+    candidates: queueIds.length,
     processed,
-    remaining: Math.max(0, candidates.length - processed),
+    remaining: remainingIds.length,
+    candidateIds: remainingIds.length ? remainingIds : undefined,
     errors,
     lastError: lastError || undefined,
   }

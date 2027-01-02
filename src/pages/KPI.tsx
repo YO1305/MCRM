@@ -3,13 +3,18 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '@/hooks/useAuth'
 import { useUsers } from '@/hooks/useUsers'
 import { useClients } from '@/hooks/useClients'
-import { useKpiLeads } from '@/hooks/useKpiLeads'
+import { kpiLeadCounts, useKpiLeads } from '@/hooks/useKpiLeads'
 import { useKpiPayroll } from '@/hooks/useKpiPayroll'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { KpiExplanation } from '@/components/kpi/KpiExplanation'
 import { KpiTeamGuide } from '@/components/kpi/KpiTeamGuide'
-import { KpiPasswordGate, isKpiUnlocked } from '@/components/kpi/KpiPasswordGate'
+import { KpiSettingsPanel } from '@/components/kpi/KpiSettingsPanel'
+import { useKpiSettings } from '@/hooks/useKpiSettings'
+import { useLeadJobHealth } from '@/hooks/useLeadJobHealth'
+import { LeadShadowPanel } from '@/components/kpi/LeadShadowPanel'
+import { LeadReviewTab } from '@/components/kpi/LeadReviewTab'
+import { getKpiSettings } from '@/constants/kpiSettings'
 import { KpiHeadPanel } from '@/components/kpi/KpiHeadPanel'
 import { KpiDesignerPanel } from '@/components/kpi/KpiDesignerPanel'
 import { KpiAssistantPanel } from '@/components/kpi/KpiAssistantPanel'
@@ -20,9 +25,9 @@ import { LEAD_CATEGORIES } from '@/constants/clientMeta'
 import {
   KPI_ROLE_TEMPLATES,
   INSTAGRAM_TIERS,
-  INSTAGRAM_DIRECT_FIX,
   applySuggestedDealCounts,
   calculatePayroll,
+  filterKpiLeadsForManager,
   findPayrollManager,
   formatKpiMoney,
   formatPercent,
@@ -30,8 +35,11 @@ import {
 } from '@/constants/kpiPayroll'
 import { exportKpiLeadsExcel } from '@/utils/exportKpiLeadsExcel'
 import { getPayrollMonth } from '@/utils/dates'
-import { rebuildKpiMonthUntilDone } from '@/firebase/callable'
+import { lockKpiMonthNow, rebuildKpiMonthUntilDone } from '@/firebase/callable'
 import { resolveActiveMonthsForMonth } from '@/utils/kpiLeadExplain'
+import { monthWasRebuilt, notCountedReason } from '@/utils/kpiNotCountedReason'
+import { KPI_RULES_VERSION } from '@/utils/kpiLeadSteps'
+import { useKpiConfig, useKpiMonthLock, useKpiRebuildBusy } from '@/hooks/useKpiConfig'
 import type { DealBandId, KpiPayrollInputs, KpiPayrollRole } from '@/types/kpiPayroll.types'
 import type { LeadCategory } from '@/types/kpiLead.types'
 
@@ -53,32 +61,49 @@ function formatMonthLabel(month: string) {
   })
 }
 
-function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory }) {
-  if (lead.categories?.length) return lead.categories
-  return lead.category ? [lead.category] : []
+function formatOverrideAt(value: unknown): string {
+  const seconds = (value as { seconds?: number } | null)?.seconds
+  if (typeof seconds !== 'number') return ''
+  return new Date(seconds * 1000).toLocaleString('ru-RU', {
+    timeZone: 'Asia/Tashkent',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
-type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant'
+function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory | 'unset' }) {
+  const raw = lead.categories?.length
+    ? lead.categories
+    : lead.category && lead.category !== 'unset'
+      ? [lead.category]
+      : []
+  return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
+}
+
+type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings' | 'shadow' | 'review'
 
 export function KPI() {
-  const { user, isAdmin } = useAuth()
+  const { user, isAdmin, isHead, canWrite } = useAuth()
+  const canSeeAmounts = isAdmin || isHead
   const { users } = useUsers(true)
+  const kpiSettings = useKpiSettings(canSeeAmounts, user)
+  const leadJob = useLeadJobHealth(canSeeAmounts)
   const { clients } = useClients()
   const [month, setMonth] = useState(getPayrollMonth())
   const [role, setRole] = useState<KpiPayrollRole>('aygul')
-  const [deptTab, setDeptTab] = useState<DeptTab>('leads')
-  const [unlocked, setUnlocked] = useState(isKpiUnlocked)
-
-  if (!unlocked) {
-    return <KpiPasswordGate onUnlock={() => setUnlocked(true)} />
-  }
+  const [deptTab, setDeptTab] = useState<DeptTab>(canSeeAmounts ? 'leads' : 'audit')
+  const activeTab: DeptTab = canSeeAmounts ? deptTab : 'audit'
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold text-text">KPI отдела маркетинга</h1>
         <p className="mt-1 text-sm text-muted">
-          Пароль уже введён на эту сессию. Раздел виден только начальнику и админу.
+          {canSeeAmounts
+            ? 'Раздел виден начальнику, админу и наблюдателю. Наблюдатель видит только разбор лидов, без сумм.'
+            : 'Разбор KPI-лидов. Суммы выплат для наблюдателя недоступны.'}
         </p>
       </div>
       <select
@@ -92,21 +117,38 @@ export function KPI() {
           </option>
         ))}
       </select>
+      {canSeeAmounts && !kpiSettings.loading && !kpiSettings.configured && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Суммы выплат не заданы, расчёты зарплаты показывают нули. Откройте вкладку «Настройки
+          выплат» и введите значения.
+        </p>
+      )}
+      {canSeeAmounts && leadJob?.stale && (
+        <p className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white">
+          Расчёт KPI-лидов не выполнялся более 26 часов (последний успешный запуск: {leadJob.lastSuccessAt}).
+          Откройте вкладку «Новый отбор: запуск».
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {(
-          [
-            ['leads', 'Айгуль / Кундуз'],
-            ['audit', 'Разбор лидов'],
-            ['head', 'Начальник'],
-            ['designer', 'Дизайнер'],
-            ['assistant', 'Ассистент'],
-          ] as const
+          (canSeeAmounts
+            ? [
+                ['leads', 'Айгуль / Кундуз'],
+                ['audit', 'Разбор лидов'],
+                ['review', 'Новый отбор (проверка)'],
+                ['head', 'Начальник'],
+                ['designer', 'Дизайнер'],
+                ['assistant', 'Ассистент'],
+                ['settings', 'Настройки выплат'],
+                ['shadow', 'Новый отбор: запуск'],
+              ]
+            : [['audit', 'Разбор лидов']]) as readonly (readonly [DeptTab, string])[]
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
             className={`rounded-lg px-3 py-1.5 text-sm ${
-              deptTab === id ? 'bg-secondary text-white' : 'bg-background text-muted'
+              activeTab === id ? 'bg-secondary text-white' : 'bg-background text-muted'
             }`}
             onClick={() => setDeptTab(id)}
           >
@@ -115,11 +157,22 @@ export function KPI() {
         ))}
       </div>
 
-      {deptTab === 'audit' && <KpiLeadAudit clients={clients} initialMonth={month} />}
-      {deptTab === 'head' && <KpiHeadPanel month={month} />}
-      {deptTab === 'designer' && <KpiDesignerPanel month={month} />}
-      {deptTab === 'assistant' && <KpiAssistantPanel month={month} />}
-      {deptTab === 'leads' && (
+      {activeTab === 'audit' && <KpiLeadAudit clients={clients} initialMonth={month} />}
+      {canSeeAmounts && activeTab === 'head' && <KpiHeadPanel month={month} />}
+      {canSeeAmounts && activeTab === 'designer' && <KpiDesignerPanel month={month} />}
+      {canSeeAmounts && activeTab === 'assistant' && <KpiAssistantPanel month={month} />}
+      {canSeeAmounts && activeTab === 'review' && <LeadReviewTab month={month} canDecide={canSeeAmounts} />}
+      {canSeeAmounts && activeTab === 'shadow' && <LeadShadowPanel />}
+      {canSeeAmounts && activeTab === 'settings' && (
+        <KpiSettingsPanel
+          settings={kpiSettings.settings}
+          configured={kpiSettings.configured}
+          saving={kpiSettings.saving}
+          error={kpiSettings.error}
+          onSave={kpiSettings.save}
+        />
+      )}
+      {canSeeAmounts && activeTab === 'leads' && (
         <KpiPayrollPage
           month={month}
           setMonth={setMonth}
@@ -129,7 +182,8 @@ export function KPI() {
           clients={clients}
           adminId={user?.id || ''}
           adminName={user?.name || ''}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && canWrite}
+          canWrite={canWrite}
         />
       )}
     </div>
@@ -146,6 +200,7 @@ function KpiPayrollPage({
   adminId,
   adminName,
   isAdmin,
+  canWrite,
 }: {
   month: string
   setMonth: (v: string) => void
@@ -156,11 +211,29 @@ function KpiPayrollPage({
   adminId: string
   adminName: string
   isAdmin: boolean
+  canWrite: boolean
 }) {
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const manager = useMemo(() => findPayrollManager(users, role), [users, role])
+  const { config, save: saveKpiConfig } = useKpiConfig()
+  const monthLocked = useKpiMonthLock(month)
+  const rebuildBusy = useKpiRebuildBusy(month)
+  const managerUid = role === 'aygul' ? config.aygulUid : config.kunduzUid
+  const manager = useMemo(
+    () => findPayrollManager(users, role, managerUid),
+    [users, role, managerUid],
+  )
   const managerId = manager?.id || ''
-  const { counts, leads, loading: leadsLoading } = useKpiLeads(managerId, month)
+  const {
+    monthLeads: allLeads,
+    loading: leadsLoading,
+    error: journalError,
+  } = useKpiLeads('all', month)
+  const picked = useMemo(
+    () => filterKpiLeadsForManager(allLeads, manager, role, users),
+    [allLeads, manager, role, users],
+  )
+  const leads = picked.leads
+  const counts = useMemo(() => kpiLeadCounts(leads), [leads])
   const { inputs: savedInputs, saved, loading, saving, error, save, approved } = useKpiPayroll(
     role,
     month,
@@ -173,7 +246,6 @@ function KpiPayrollPage({
   const [tab, setTab] = useState<'pay' | 'guide'>('pay')
   const [recounting, setRecounting] = useState(false)
   const [recountMsg, setRecountMsg] = useState('')
-  const { leads: allLeads } = useKpiLeads('all', month)
 
   const savedStamp =
     saved && typeof saved === 'object'
@@ -186,12 +258,15 @@ function KpiPayrollPage({
     setSavedOk('')
   }, [role, month, loading, savedStamp])
 
-  const leadFacts = {
-    fabric: counts.fabric,
-    finished: counts.finished,
-    europe: counts.europe,
-  }
-  const calc = useMemo(() => calculatePayroll(role, draft, leadFacts), [role, draft, counts])
+  const leadFacts = useMemo(
+    () => ({
+      fabric: counts.fabric,
+      finished: counts.finished,
+      europe: counts.europe,
+    }),
+    [counts],
+  )
+  const calc = useMemo(() => calculatePayroll(role, draft, leadFacts), [role, draft, leadFacts])
 
   const suggestions = useMemo(
     () => suggestDealsForMonth(clients, managerId, month),
@@ -201,13 +276,22 @@ function KpiPayrollPage({
   const countedIds = useMemo(() => new Set(leads.map((l) => l.clientId)), [leads])
 
   const notCounted = useMemo(() => {
-    if (!managerId) return []
+    const hint = tpl.nameHint
+    const managerName = (manager?.name || '').toLowerCase()
     return clients
-      .filter((c) => c.assignedTo === managerId)
-      .filter((c) => !countedIds.has(c.id))
-      .filter((c) => resolveActiveMonthsForMonth(c, month) <= 3)
+      .filter((c) => {
+        if (countedIds.has(c.id)) return false
+        if (resolveActiveMonthsForMonth(c, month) > 3) return false
+        if (managerId && c.assignedTo === managerId) return true
+        const n = (c.assignedToName || '').toLowerCase()
+        if (hint && n.includes(hint)) return true
+        if (managerName.length >= 3 && n.includes(managerName)) return true
+        return false
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
-  }, [clients, managerId, month, countedIds])
+  }, [clients, manager, managerId, month, countedIds, tpl.nameHint])
+
+  const rebuilt = useMemo(() => monthWasRebuilt(clients, month), [clients, month])
 
   function patch(partial: Partial<KpiPayrollInputs>) {
     setDraft((prev) => ({ ...prev, ...partial }))
@@ -287,6 +371,25 @@ function KpiPayrollPage({
             {KPI_ROLE_TEMPLATES[key].shortName}
           </button>
         ))}
+        {isAdmin ? (
+          <select
+            value={managerUid || ''}
+            onChange={(e) => {
+              const uid = e.target.value || null
+              void saveKpiConfig(role === 'aygul' ? { aygulUid: uid } : { kunduzUid: uid })
+            }}
+            className="rounded-lg border border-gray-200 bg-surface px-3 py-2 text-sm outline-none focus:border-secondary"
+          >
+            <option value="">Менеджер: по имени</option>
+            {users
+              .filter((u) => u.isActive !== false)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+          </select>
+        ) : null}
         {(['guide', 'pay'] as const).map((key) => (
           <button
             key={key}
@@ -307,8 +410,8 @@ function KpiPayrollPage({
         <>
       <p className="text-sm text-muted">
         Сотрудник в CRM:{' '}
-        <span className="font-medium text-text">{manager?.name || 'не найден по должности'}</span>
-        {manager ? ` · ${tpl.title}` : ` · нужна должность «${tpl.position}»`}
+        <span className="font-medium text-text">{manager?.name || 'не найден по имени'}</span>
+        {manager ? ` · ${tpl.title}` : ` · ищем «${tpl.nameHint}» или должность «${tpl.position}»`}
       </p>
 
       <KpiExplanation role={role} />
@@ -483,35 +586,91 @@ function KpiPayrollPage({
             <Button
               type="button"
               size="sm"
-              disabled={recounting || approved}
+              disabled={
+                recounting ||
+                rebuildBusy ||
+                approved ||
+                !canWrite ||
+                (monthLocked && !isAdmin)
+              }
               onClick={() => {
+                if (monthLocked && isAdmin) {
+                  const ok = window.confirm(
+                    `Месяц ${formatMonthLabel(month)} закрыт. Пересчитать всё равно? Цифра зарплаты изменится.`,
+                  )
+                  if (!ok) return
+                }
                 setRecountMsg('')
                 setRecounting(true)
                 void rebuildKpiMonthUntilDone({
                   month,
+                  forceUnlock: monthLocked && isAdmin,
                   onProgress: (info) => {
+                    const total = info.total || 0
+                    if (info.status === 'listed') {
+                      setRecountMsg(`Собрал ${total} лидов за месяц, начинаю пачки…`)
+                      return
+                    }
+                    if (info.status === 'applying') {
+                      setRecountMsg(
+                        `Пишу журнал: засчитано ${info.wrote}, снято ${info.removed || 0}…`,
+                      )
+                      return
+                    }
                     setRecountMsg(
-                      info.remaining > 0
-                        ? `Пересчёт: ${info.processed} карточек, засчитано ${info.wrote}, осталось ${info.remaining}`
-                        : `Дописываю журнал… засчитано ${info.wrote}`,
+                      total
+                        ? `Обработано ${info.processed} из ${total} лидов…`
+                        : `Обработано ${info.processed} лидов…`,
                     )
                   },
                 })
                   .then((result) => {
                     setRecountMsg(
-                      result.remaining
-                        ? `Остановка: засчитано ${result.wrote} из ${result.processed}. Нажмите ещё раз.`
-                        : `Готово: за ${formatMonthLabel(month)} засчитано ${result.wrote} лидов из ${result.processed} карточек`,
+                      `Готово. Засчитано ${result.wrote}, снято ${result.removed || 0}, ошибок ${result.errors || 0}. Прочитано документов: ${result.readsTotal || 0}.`,
                     )
                   })
                   .catch((e) => {
-                    setRecountMsg(e instanceof Error ? e.message : 'Не удалось пересчитать KPI')
+                    const msg = e instanceof Error ? e.message : 'Не удалось пересчитать KPI'
+                    setRecountMsg(
+                      /уже идёт/i.test(msg)
+                        ? msg
+                        : /не продвига/i.test(msg)
+                          ? msg
+                          : /закрыт|MONTH_LOCKED|423/i.test(msg)
+                            ? 'Месяц закрыт. Админ может открыть его кнопкой ниже и пересчитать.'
+                            : msg,
+                    )
                   })
                   .finally(() => setRecounting(false))
               }}
             >
-              {recounting ? 'Пересчитываю…' : 'Пересчитать KPI за месяц'}
+              {recounting || rebuildBusy
+                ? 'Пересчитываю…'
+                : monthLocked
+                  ? 'Пересчитать (месяц закрыт)'
+                  : 'Пересчитать KPI за месяц'}
             </Button>
+            {isAdmin ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  void lockKpiMonthNow({
+                    month,
+                    action: monthLocked ? 'unlock' : 'lock',
+                  }).then((r) => {
+                    setRecountMsg(
+                      r.locked
+                        ? `Месяц ${formatMonthLabel(month)} закрыт. Повторный пересчёт без админа невозможен.`
+                        : `Месяц ${formatMonthLabel(month)} снова открыт.`,
+                    )
+                  })
+                }}
+              >
+                {monthLocked ? 'Открыть месяц' : 'Закрыть месяц'}
+              </Button>
+            ) : null}
           <Button
             type="button"
             size="sm"
@@ -539,21 +698,32 @@ function KpiPayrollPage({
         </div>
         {recountMsg ? <p className="text-sm text-muted">{recountMsg}</p> : null}
         {exportErr ? <p className="text-xs text-danger">{exportErr}</p> : null}
+        {journalError ? <p className="text-sm text-danger">{journalError}</p> : null}
+        {picked.match === 'none' && allLeads.length > 0 ? (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            В журнале {allLeads.length} лидов за месяц, но не к «{manager?.name || tpl.shortName}».
+            В зарплату этого экрана их не подставляю — иначе чужие лиды попадут в ткань / ГП /
+            Европу. Карточки должны быть на старшем менеджере по лидам (Айгуль), не на начальнике.
+          </p>
+        ) : null}
         {leadsLoading ? (
           <p className="text-sm text-muted">Загрузка журнала…</p>
         ) : leads.length === 0 ? (
           <p className="text-sm text-muted">
-            За {formatMonthLabel(month)} в журнале пока пусто. Нажмите «Пересчитать KPI за месяц»:
-            подтянутся лиды октября, если это ещё 1–3 месяц работы, плюс новые с записями в CRM.
+            За {formatMonthLabel(month)} в журнале пока пусто
+            {allLeads.length ? ` (в месяце есть ${allLeads.length}, но не к этому менеджеру)` : ''}.
+            Нажмите «Пересчитать KPI за месяц»: в журнал попадут только лиды по правилам 3/2/2/10
+            (сделка в 1-м месяце — сразу).
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">
             {leads.map((lead) => {
               const client = clients.find((c) => c.id === lead.clientId)
+              const stale = Number(lead.rulesVersion) !== KPI_RULES_VERSION
               const reason =
-                client?.kpiQualificationReason ||
+                lead.reason ||
                 (typeof lead.significantMoments === 'number' && lead.significantMoments >= 900
-                  ? 'Сделка в 1-м месяце работы — лид засчитывается сразу.'
+                  ? 'Сделка в 1-м месяце — зачёт в KPI автоматически'
                   : 'Квалифицирован по журналу KPI.')
               const cats = leadCats(lead)
                 .map((c) => LEAD_CATEGORIES[c])
@@ -570,15 +740,20 @@ function KpiPayrollPage({
                       </Link>
                       <p className="text-xs text-muted">
                         {cats}
-                        {typeof lead.significantMoments === 'number'
+                        {lead.assignedToName ? ` · ${lead.assignedToName}` : ''}
+                        {typeof lead.steps === 'number'
+                          ? ` · ${lead.steps} шагов / ${lead.days ?? '—'} дн. / ${lead.kinds ?? '—'} вида`
+                          : typeof lead.significantMoments === 'number'
                           ? lead.significantMoments >= 900
                             ? ' · сделка в 1-м месяце'
                             : ` · ${lead.significantMoments} шагов по лиду`
                           : ''}
+                        {lead.source === 'admin' ? ' · засчитан вручную' : ''}
+                        {stale && lead.source !== 'admin' ? ' · журнал устарел, пересчитайте' : ''}
                       </p>
                     </div>
                     <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                      засчитан
+                      {lead.source === 'admin' ? 'засчитан вручную' : 'засчитан'}
                     </span>
                     {isAdmin && client && (
                       <KpiOverrideButtons
@@ -592,6 +767,14 @@ function KpiPayrollPage({
                     )}
                   </div>
                   <p className="mt-1 text-sm leading-relaxed text-text">{reason}</p>
+                  {lead.source === 'admin' ? (
+                    <p className="text-xs text-amber-800">
+                      Засчитан вручную
+                      {lead.overrideByName ? `: ${lead.overrideByName}` : ''}
+                      {formatOverrideAt(lead.overrideAt) ? `, ${formatOverrideAt(lead.overrideAt)}` : ''}.
+                      Пересчёт месяца его не снимает.
+                    </p>
+                  ) : null}
                 </li>
               )
             })}
@@ -609,7 +792,9 @@ function KpiPayrollPage({
           <p className="text-sm text-muted">Нет незасчитанных лидов 1–3 месяца у этого менеджера.</p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {notCounted.map((c) => (
+            {notCounted.map((c) => {
+              const why = notCountedReason(c, month, rebuilt)
+              return (
               <li key={c.id} className="py-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <Link
@@ -619,7 +804,7 @@ function KpiPayrollPage({
                     {c.name}
                   </Link>
                   <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-                    не в факте
+                    {why.manual ? 'снят вручную' : 'не в факте'}
                   </span>
                   {isAdmin && (
                     <KpiOverrideButtons
@@ -631,15 +816,10 @@ function KpiPayrollPage({
                     />
                   )}
                 </div>
-                <p className="mt-1 text-sm leading-relaxed text-muted">
-                  {c.kpiQualifiedMonth === month && c.kpiQualificationReason
-                    ? c.kpiQualificationReason
-                    : c.kpiQualificationReason
-                      ? `${c.kpiQualificationReason} (оценка была за ${c.kpiQualifiedMonth || 'другой месяц'})`
-                      : 'Пока нет разбора за этот месяц. Нажмите «Пересчитать KPI за месяц».'}
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-muted">{why.text}</p>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </Card>
@@ -744,7 +924,7 @@ function KpiPayrollPage({
                         <option value="">нет бонуса</option>
                         {INSTAGRAM_TIERS.map((t) => (
                           <option key={t.id} value={t.id}>
-                            {t.label} → {formatKpiMoney(t.bonus)}
+                            {t.label} → {formatKpiMoney(getKpiSettings().instagramBonuses[t.id])}
                           </option>
                         ))}
                       </select>
@@ -780,7 +960,7 @@ function KpiPayrollPage({
                           checked={draft.instagramDirectFix}
                           onChange={(e) => patch({ instagramDirectFix: e.target.checked })}
                         />
-                        {formatKpiMoney(INSTAGRAM_DIRECT_FIX)}
+                        {formatKpiMoney(getKpiSettings().instagramDirectFix)}
                       </label>
                     </td>
                     <td className="py-2 font-semibold">

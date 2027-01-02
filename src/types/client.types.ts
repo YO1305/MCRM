@@ -63,6 +63,19 @@ export interface Client {
   salesDepartment: string | null
   salesManagerId: string | null
   salesManagerName: string | null
+  /** Дата передачи в отдел продаж YYYY-MM-DD */
+  salesHandoverDate?: string | null
+  expectedAmount?: number | null
+  expectedCurrency?: string | null
+  expectedQty?: number | null
+  expectedUnit?: string | null
+  /** in_work | order | refused */
+  salesStatus?: string | null
+  /** Сумма первого заказа (в валюте ожидаемой суммы) */
+  orderAmount?: number | null
+  /** Вероятность сделки, % */
+  probability?: number | null
+  rejectReason?: string | null
   waitStatus: string | null
   /** When manager plans to write the client again while waiting for a reply */
   waitFollowUpDate: string | null
@@ -102,6 +115,7 @@ export interface Client {
   workResumedDate?: string | null
   /** Admin override for this month: true = force in KPI, false = force out */
   kpiManualIncluded?: boolean | null
+  kpiRulesVersion?: number | null
   kpiManualMonth?: string | null
   createdAt: unknown
   updatedAt: unknown

@@ -1,6 +1,8 @@
 import type { Client } from '@/types/client.types'
+import type { KpiLeadLog } from '@/types/kpiLead.types'
 import type { User } from '@/types/user.types'
 import { stageKpiBucket } from '@/constants/clientStages'
+import { getKpiSettings, type KpiPayrollSettings } from '@/constants/kpiSettings'
 import type {
   CalculatedDealRow,
   CalculatedKpiRow,
@@ -34,36 +36,36 @@ export const KPI_COEFFICIENT_ROWS = [
 export const DEAL_BANDS: {
   id: DealBandId
   label: string
-  unitBonus: number
   product: 'fabric' | 'finished'
 }[] = [
-  { id: 'fabric_1_10', label: 'Ткань · новый клиент · 1 000–10 000 $', unitBonus: 800, product: 'fabric' },
-  { id: 'fabric_10_50', label: 'Ткань · новый клиент · 10 000–50 000 $', unitBonus: 1500, product: 'fabric' },
-  { id: 'fabric_50', label: 'Ткань · новый клиент · свыше 50 000 $', unitBonus: 3000, product: 'fabric' },
-  { id: 'finished_1_10', label: 'ГП · новый клиент · 1 000–10 000 $', unitBonus: 1500, product: 'finished' },
-  { id: 'finished_10_50', label: 'ГП · новый клиент · 10 000–50 000 $', unitBonus: 2500, product: 'finished' },
-  { id: 'finished_50', label: 'ГП · новый клиент · свыше 50 000 $', unitBonus: 5000, product: 'finished' },
+  { id: 'fabric_1_10', label: 'Ткань · новый клиент · 1 000–10 000 $', product: 'fabric' },
+  { id: 'fabric_10_50', label: 'Ткань · новый клиент · 10 000–50 000 $', product: 'fabric' },
+  { id: 'fabric_50', label: 'Ткань · новый клиент · свыше 50 000 $', product: 'fabric' },
+  { id: 'finished_1_10', label: 'ГП · новый клиент · 1 000–10 000 $', product: 'finished' },
+  { id: 'finished_10_50', label: 'ГП · новый клиент · 10 000–50 000 $', product: 'finished' },
+  { id: 'finished_50', label: 'ГП · новый клиент · свыше 50 000 $', product: 'finished' },
 ]
 
-export const INSTAGRAM_TIERS: { id: InstagramTierId; label: string; bonus: number }[] = [
-  { id: 't170', label: 'До 170 млн сум/мес', bonus: 500 },
-  { id: 't170_200', label: '170–200 млн сум/мес', bonus: 1000 },
-  { id: 't200_225', label: '200–225 млн сум/мес', bonus: 1500 },
-  { id: 't225_250', label: '225–250 млн сум/мес', bonus: 2000 },
-  { id: 't250', label: '250 млн+ сум/мес', bonus: 2500 },
+export const INSTAGRAM_TIERS: { id: InstagramTierId; label: string }[] = [
+  { id: 't170', label: 'До 170 млн сум/мес' },
+  { id: 't170_200', label: '170–200 млн сум/мес' },
+  { id: 't200_225', label: '200–225 млн сум/мес' },
+  { id: 't225_250', label: '225–250 млн сум/мес' },
+  { id: 't250', label: '250 млн+ сум/мес' },
 ]
 
-export const INSTAGRAM_DIRECT_FIX = 500
-
-/** Доля от чистых онлайн-продаж через Direct. Сумма ввода — сумы за месяц. */
-export const ONLINE_SALES_TIERS: { maxMln: number; rate: number; label: string }[] = [
-  { maxMln: 15, rate: 0.04, label: '0–15 млн · 4%' },
-  { maxMln: 40, rate: 0.05, label: '15–40 млн · 5%' },
-  { maxMln: 80, rate: 0.06, label: '40–80 млн · 6%' },
-  { maxMln: Infinity, rate: 0.07, label: '80 млн+ · 7%' },
+/** Ступени онлайн-продаж через Direct (сумы за месяц). Ставки лежат в kpi_settings. */
+export const ONLINE_SALES_TIERS: { maxMln: number; label: string }[] = [
+  { maxMln: 15, label: '0–15 млн' },
+  { maxMln: 40, label: '15–40 млн' },
+  { maxMln: 80, label: '40–80 млн' },
+  { maxMln: Infinity, label: '80 млн+' },
 ]
 
-export function onlineSalesShare(uzs: number): {
+export function onlineSalesShare(
+  uzs: number,
+  settings: KpiPayrollSettings = getKpiSettings(),
+): {
   mln: number
   rate: number
   bonusThousands: number
@@ -72,13 +74,14 @@ export function onlineSalesShare(uzs: number): {
   const amount = Number.isFinite(uzs) && uzs > 0 ? uzs : 0
   const mln = amount / 1_000_000
   if (amount <= 0) return { mln: 0, rate: 0, bonusThousands: 0, label: null }
-  const tier =
-    ONLINE_SALES_TIERS.find((t) => mln <= t.maxMln) || ONLINE_SALES_TIERS[ONLINE_SALES_TIERS.length - 1]
+  let idx = ONLINE_SALES_TIERS.findIndex((t) => mln <= t.maxMln)
+  if (idx < 0) idx = ONLINE_SALES_TIERS.length - 1
+  const rate = settings.onlineSalesRates[idx] ?? 0
   return {
     mln,
-    rate: tier.rate,
-    bonusThousands: Math.round(((amount * tier.rate) / 1000) * 100) / 100,
-    label: tier.label,
+    rate,
+    bonusThousands: Math.round(((amount * rate) / 1000) * 100) / 100,
+    label: ONLINE_SALES_TIERS[idx].label,
   }
 }
 
@@ -94,8 +97,6 @@ export interface KpiRoleTemplate {
   nameHint: string
   title: string
   shortName: string
-  salary: number
-  kpiFund: number
   hasSmm: boolean
   hasShowroom: boolean
   hasInstagram: boolean
@@ -150,8 +151,6 @@ export const KPI_ROLE_TEMPLATES: Record<KpiPayrollRole, KpiRoleTemplate> = {
     nameHint: 'айгуль',
     title: 'Старший менеджер по лидам · Айгуль',
     shortName: 'Айгуль',
-    salary: 3025,
-    kpiFund: 2000,
     hasSmm: true,
     hasShowroom: false,
     hasInstagram: true,
@@ -177,8 +176,6 @@ export const KPI_ROLE_TEMPLATES: Record<KpiPayrollRole, KpiRoleTemplate> = {
     nameHint: 'кундуз',
     title: 'Менеджер по лидам · Кундуз',
     shortName: 'Кундуз',
-    salary: 3025,
-    kpiFund: 1200,
     hasSmm: false,
     hasShowroom: true,
     hasInstagram: false,
@@ -220,11 +217,73 @@ export function payrollDocId(role: KpiPayrollRole, month: string) {
   return `${role}_${month}`
 }
 
-export function findPayrollManager(users: User[], role: KpiPayrollRole): User | undefined {
+export function payrollNameHints(role: KpiPayrollRole): string[] {
+  if (role === 'aygul') return ['айгуль', 'айгул', 'aygul', 'aigul']
+  return ['кундуз', 'kunduz']
+}
+
+function nameMatchesHints(name: string, hints: string[]): boolean {
+  const n = name.toLowerCase()
+  return hints.some((h) => n.includes(h))
+}
+
+export function findPayrollManager(
+  users: User[],
+  role: KpiPayrollRole,
+  uid?: string | null,
+): User | undefined {
+  if (uid) {
+    const byUid = users.find((u) => u.id === uid)
+    if (byUid) return byUid
+  }
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const samePos = users.filter((u) => u.isActive !== false && u.position === tpl.position)
-  const byName = samePos.find((u) => u.name.toLowerCase().includes(tpl.nameHint))
-  return byName || samePos[0]
+  const hints = payrollNameHints(role)
+  const active = users.filter((u) => u.isActive !== false && u.position !== 'head')
+  const byName = active.find((u) => nameMatchesHints(u.name, hints))
+  if (byName) return byName
+  const samePos = active.filter((u) => u.position === tpl.position)
+  const titled = samePos.find((u) => u.name.toLowerCase().includes('старший менеджер'))
+  return titled || samePos[0]
+}
+
+function logName(lead: KpiLeadLog): string {
+  return (lead.assignedToName || '').toLowerCase()
+}
+
+/** Факт зарплаты только этого менеджера. Чужой журнал месяца в цифру не подмешиваем. */
+export function filterKpiLeadsForManager(
+  all: KpiLeadLog[],
+  manager: User | undefined,
+  role: KpiPayrollRole,
+  users: User[] = [],
+): { leads: KpiLeadLog[]; match: 'id' | 'name' | 'none' } {
+  if (!all.length) return { leads: [], match: 'none' }
+  const tpl = KPI_ROLE_TEMPLATES[role]
+  const hints = payrollNameHints(role)
+  const otherHints = payrollNameHints(role === 'aygul' ? 'kunduz' : 'aygul')
+  const ids = new Set<string>()
+  if (manager?.id) ids.add(manager.id)
+  for (const u of users) {
+    if (u.isActive === false || u.position === 'head') continue
+    if (u.position === tpl.position) ids.add(u.id)
+    if (nameMatchesHints(u.name, hints)) ids.add(u.id)
+  }
+
+  const byId = all.filter((l) => l.assignedTo && ids.has(l.assignedTo))
+  if (byId.length) return { leads: byId, match: 'id' }
+
+  const managerName = (manager?.name || '').toLowerCase()
+  const byName = all.filter((l) => {
+    const n = logName(l)
+    if (otherHints.some((h) => n.includes(h))) return false
+    if (nameMatchesHints(n, hints)) return true
+    if (managerName.length >= 3 && n.includes(managerName)) return true
+    if (role === 'aygul' && n.includes('старший менеджер')) return true
+    if (role === 'kunduz' && n.includes('менеджер по лидам') && !n.includes('старший')) return true
+    return false
+  })
+  if (byName.length) return { leads: byName, match: 'name' }
+  return { leads: [], match: 'none' }
 }
 
 export function formatKpiMoney(amount: number): string {
@@ -346,10 +405,11 @@ export function calculatePayroll(
   role: KpiPayrollRole,
   inputs: KpiPayrollInputs,
   leadFacts: KpiLeadFacts,
+  settings: KpiPayrollSettings = getKpiSettings(),
 ): KpiPayrollResult {
   const tpl = KPI_ROLE_TEMPLATES[role]
-  const salary = tpl.salary
-  const kpiFund = tpl.kpiFund
+  const salary = settings.salaries[role]
+  const kpiFund = settings.kpiFunds[role]
   const planDays = inputs.workDaysPlan > 0 ? inputs.workDaysPlan : 26
   const workRatio = planDays > 0 ? inputs.workDaysFact / planDays : 0
   const fixa = roundMoney(salary * workRatio)
@@ -421,24 +481,25 @@ export function calculatePayroll(
 
   const dealRows: CalculatedDealRow[] = DEAL_BANDS.map((b) => {
     const count = Math.max(0, Number(inputs.dealCounts[b.id]) || 0)
+    const unitBonus = settings.dealBonuses[b.id] ?? 0
     return {
       id: b.id,
       label: b.label,
       count,
-      unitBonus: b.unitBonus,
-      amount: roundMoney(count * b.unitBonus),
+      unitBonus,
+      amount: roundMoney(count * unitBonus),
     }
   })
 
   const instagram = tpl.hasInstagram
     ? INSTAGRAM_TIERS.find((t) => t.id === inputs.instagramTier)
     : undefined
-  const instagramBonus = instagram?.bonus ?? 0
+  const instagramBonus = instagram ? settings.instagramBonuses[instagram.id] ?? 0 : 0
   const online = tpl.hasInstagram
-    ? onlineSalesShare(inputs.onlineSalesUzs)
+    ? onlineSalesShare(inputs.onlineSalesUzs, settings)
     : { mln: 0, rate: 0, bonusThousands: 0, label: null as string | null }
   const instagramDirectFixBonus =
-    tpl.hasInstagram && inputs.instagramDirectFix ? INSTAGRAM_DIRECT_FIX : 0
+    tpl.hasInstagram && inputs.instagramDirectFix ? settings.instagramDirectFix : 0
   const repeatBonus = Math.max(0, Number(inputs.repeatBonus) || 0)
   const block3Total = roundMoney(
     dealRows.reduce((s, r) => s + r.amount, 0) +
@@ -483,7 +544,7 @@ export const KPI_EXPLAIN_GENERAL = {
     },
     {
       title: 'Блок 3 — бонусы',
-      text: 'Вне фонда KPI. Сделки с новым клиентом — по диапазону $. Повторный заказ: 0,8 % от инвойса. У Айгуль ещё: оборот магазина (Instagram / филиал, одна ступень), доля от чистых онлайн-продаж через Direct (4–7 %) и фикса Direct 500 тыс.',
+      text: 'Вне фонда KPI. Сделки с новым клиентом — по диапазону $. Повторный заказ: процент от инвойса. У Айгуль ещё: оборот магазина (Instagram / филиал, одна ступень), доля от чистых онлайн-продаж через Direct и фикса Direct. Суммы и ставки задаёт начальник в «Настройках выплат».',
     },
   ],
 }

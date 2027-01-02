@@ -8,6 +8,7 @@ export const POSITION_LABELS: Record<Position, string> = {
   dev_manager: 'Менеджер по развитию',
   assistant: 'Ассистент',
   operator: 'Операционщик',
+  viewer: 'Наблюдатель',
 }
 
 // Порядок отображения сотрудников по структуре отдела
@@ -19,6 +20,7 @@ export const POSITION_ORDER: Position[] = [
   'designer',
   'operator',
   'head',
+  'viewer',
 ]
 
 export function positionRank(position: Position): number {

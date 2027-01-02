@@ -7,7 +7,7 @@ import {
 } from '@/constants/access'
 
 export function useRole() {
-  const { user, isAdmin } = useAuth()
+  const { user, isAdmin, isHead, isViewer, canWrite } = useAuth()
 
   const hasPosition = (...positions: Position[]) => {
     if (!user) return false
@@ -22,12 +22,16 @@ export function useRole() {
       enabledSections: user?.enabledSections,
     })
 
-  const canCreateTasks = canAssignTasks({ isAdmin, position: user?.position })
+  const canCreateTasks =
+    canWrite && canAssignTasks({ isAdmin, position: user?.position })
 
   return {
     role: user?.role,
     position: user?.position,
     isAdmin,
+    isHead,
+    isViewer,
+    canWrite,
     isEmployee: user?.role === 'employee',
     hasPosition,
     canAccess,

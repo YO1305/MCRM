@@ -1,6 +1,6 @@
 import type { AppSection } from '@/constants/access'
 
-export type Role = 'admin' | 'employee'
+export type Role = 'admin' | 'head' | 'employee' | 'viewer'
 
 export type Position =
   | 'head'
@@ -10,6 +10,7 @@ export type Position =
   | 'dev_manager'
   | 'assistant'
   | 'operator'
+  | 'viewer'
 
 export interface User {
   id: string

@@ -48,6 +48,10 @@ function createFakeDb(seed, options = {}) {
       for (const [k, v] of Object.entries(value)) base[k] = resolve(v, prev[k])
       data.set(path, base)
     },
+    async create(value) {
+      if (data.has(path)) throw new Error('6 ALREADY_EXISTS: already exists')
+      data.set(path, { ...value })
+    },
     async update(value) {
       const prev = data.get(path) || {}
       const base = { ...prev }

@@ -510,6 +510,16 @@ export function useClients() {
         authorId: user.id,
         authorName: user.name,
       })
+    } else if (client?.waitStatus) {
+      await createDocument('client_history', {
+        clientId,
+        type: 'wait_status',
+        text: 'Статус снят',
+        fromStage: null,
+        toStage: null,
+        authorId: user.id,
+        authorName: user.name,
+      })
     }
   }
 

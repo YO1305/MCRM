@@ -507,3 +507,75 @@ export async function runAiPromptTest(input: {
   return adminApi('/api/ai-test-prompt', input)
 }
 
+
+export interface LeadShadowRunResult {
+  ok: boolean
+  status: 'done' | 'partial'
+  complete: boolean
+  runId: string
+  month: string
+  asOf: string
+  phase: string
+  incremental: boolean
+  reads: number
+  readsTotal: number
+  writes: number
+  slices: number
+  counters: Record<string, number>
+  needsStartCount: number
+  needsStartIds: string[]
+  needsPrevCount: number
+  processed: number
+  total: number | null
+}
+
+export interface LeadShadowEstimate {
+  ok: boolean
+  month: string
+  asOf: string
+  counts: { clients: number; history: number; states: number }
+  leadsUpperBound: number
+  reads: { ingest: number; stateScan: number; clientsAndStates: number; eventsPerLead: number; total: number }
+  runsOfLimit: number
+  limitPerRun: number
+  note: string
+}
+
+export interface LeadShadowHealth {
+  ok: boolean
+  everSucceeded: boolean
+  stale: boolean
+  hours: number | null
+  lastSuccessAt: string | null
+  lastMonth?: string
+}
+
+export interface StartCounterLead {
+  id: string
+  name: string
+  stage: string
+  assignedToName: string
+  start: { monthsCounted: number; inKpiMonth: boolean; contractCounted: boolean } | null
+}
+
+export interface StartCounterItem {
+  clientId: string
+  monthsCounted: number
+  inKpiMonth: boolean
+  contractCounted: boolean
+}
+
+/** Админ и начальник: теневой расчёт новых правил KPI-лидов (пишет только в lead_* и job_runs). */
+export const leadShadow = {
+  health: () => adminApi<LeadShadowHealth>('/api/lead-shadow', { action: 'health' }),
+  estimate: (month: string) => adminApi<LeadShadowEstimate>('/api/lead-shadow', { action: 'estimate', month }),
+  run: (month: string, runId?: string) =>
+    adminApi<LeadShadowRunResult>('/api/lead-shadow', { action: 'run', month, runId }),
+  startList: (afterId?: string | null) =>
+    adminApi<{ ok: boolean; leads: StartCounterLead[]; nextAfterId: string | null; reads: number }>(
+      '/api/lead-shadow',
+      { action: 'start-list', afterId },
+    ),
+  startSave: (items: StartCounterItem[]) =>
+    adminApi<{ ok: boolean; saved: number }>('/api/lead-shadow', { action: 'start-save', items }),
+}

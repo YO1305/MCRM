@@ -11,6 +11,8 @@ import { KpiExplanation } from '@/components/kpi/KpiExplanation'
 import { KpiTeamGuide } from '@/components/kpi/KpiTeamGuide'
 import { KpiSettingsPanel } from '@/components/kpi/KpiSettingsPanel'
 import { useKpiSettings } from '@/hooks/useKpiSettings'
+import { useLeadJobHealth } from '@/hooks/useLeadJobHealth'
+import { LeadShadowPanel } from '@/components/kpi/LeadShadowPanel'
 import { getKpiSettings } from '@/constants/kpiSettings'
 import { KpiHeadPanel } from '@/components/kpi/KpiHeadPanel'
 import { KpiDesignerPanel } from '@/components/kpi/KpiDesignerPanel'
@@ -79,13 +81,14 @@ function leadCats(lead: { categories?: LeadCategory[]; category?: LeadCategory |
   return raw.filter((c): c is LeadCategory => c === 'fabric' || c === 'finished' || c === 'europe')
 }
 
-type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings'
+type DeptTab = 'leads' | 'audit' | 'head' | 'designer' | 'assistant' | 'settings' | 'shadow'
 
 export function KPI() {
   const { user, isAdmin, isHead, canWrite } = useAuth()
   const canSeeAmounts = isAdmin || isHead
   const { users } = useUsers(true)
   const kpiSettings = useKpiSettings(canSeeAmounts, user)
+  const leadJob = useLeadJobHealth(canSeeAmounts)
   const { clients } = useClients()
   const [month, setMonth] = useState(getPayrollMonth())
   const [role, setRole] = useState<KpiPayrollRole>('aygul')
@@ -119,6 +122,12 @@ export function KPI() {
           выплат» и введите значения.
         </p>
       )}
+      {canSeeAmounts && leadJob?.stale && (
+        <p className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white">
+          Расчёт KPI-лидов не выполнялся более 26 часов (последний успешный запуск: {leadJob.lastSuccessAt}).
+          Откройте вкладку «Новый отбор: запуск».
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {(
           (canSeeAmounts
@@ -129,6 +138,7 @@ export function KPI() {
                 ['designer', 'Дизайнер'],
                 ['assistant', 'Ассистент'],
                 ['settings', 'Настройки выплат'],
+                ['shadow', 'Новый отбор: запуск'],
               ]
             : [['audit', 'Разбор лидов']]) as readonly (readonly [DeptTab, string])[]
         ).map(([id, label]) => (
@@ -149,6 +159,7 @@ export function KPI() {
       {canSeeAmounts && activeTab === 'head' && <KpiHeadPanel month={month} />}
       {canSeeAmounts && activeTab === 'designer' && <KpiDesignerPanel month={month} />}
       {canSeeAmounts && activeTab === 'assistant' && <KpiAssistantPanel month={month} />}
+      {canSeeAmounts && activeTab === 'shadow' && <LeadShadowPanel />}
       {canSeeAmounts && activeTab === 'settings' && (
         <KpiSettingsPanel
           settings={kpiSettings.settings}

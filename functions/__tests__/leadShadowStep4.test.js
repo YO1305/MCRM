@@ -292,3 +292,70 @@ test('экран: «Расчёт не выполнен», лиды без счё
   assert.equal(S.unifiedStatus({ month: '2026-12', asOf: '2026-12-31', events: [{ date: '2026-12-01' }] }), 'Пассивный')
   assert.equal(S.unifiedStatus({ month: '2026-12', asOf: '2026-12-31', events: [{ date: '2026-12-20' }] }), 'Активный')
 })
+
+test('договор, подписанный до декабря, найден в старой истории, сохранён и повторно не читается', async () => {
+  const db = createFakeDb(
+    seed([
+      lead('P1'),
+      hist('P1', '2026-10-05T11:00:00+05:00', 'note', 'Контракт подписан'),
+      hist('P1', '2026-12-03T11:00:00+05:00', 'note', 'Отправил прайс'),
+      hist('P1', '2026-12-08T11:00:00+05:00', 'note', 'Клиент ответил, уточнил размеры'),
+      lead('P2'),
+      hist('P2', '2026-10-05T11:00:00+05:00', 'stage_change', 'Расчёт → Договор'),
+      hist('P2', '2026-12-03T11:00:00+05:00', 'note', 'Отправил прайс'),
+      hist('P2', '2026-12-08T11:00:00+05:00', 'note', 'Клиент ответил, уточнил размеры'),
+    ]),
+  )
+  await run(db)
+  const p1 = monthDoc(db, 'P1')
+  assert.equal(p1.qualified, false)
+  assert.equal(p1.reason, 'Договор подписан 05.10.2026, платим только за месяц подписания')
+  assert.equal(db.data.get('lead_kpi_state/P1').priorContract.date, '2026-10-05')
+  assert.equal(monthDoc(db, 'P2').qualified, true, 'этап «Договор» сам по себе не означает подписание')
+  assert.equal(db.data.get('lead_kpi_state/P2').priorContract.date, null)
+})
+
+test('лид, созданный в декабре, старую историю не читает; закрытый лид тоже', async () => {
+  const db = createFakeDb(
+    seed([
+      client('N1', { createdAt: ts('2026-12-02T10:00:00+05:00') }),
+      state('N1', { before: {}, after: {} }),
+      hist('N1', '2026-12-03T11:00:00+05:00', 'note', 'Отправил прайс'),
+    ]),
+  )
+  db.data.set('lead_kpi_state/N1', { clientId: 'N1', before: { '2026-12': { cycle: 1, paidMonths: 0, countedPrev: false, waitUsed: false, contractCounted: false, gapAfterLimit: false } }, after: {} })
+  await run(db)
+  assert.equal(db.data.get('lead_kpi_state/N1').priorContract, undefined)
+})
+
+test('дополнительные чтения поиска договора входят в счёт и в лимит среза', async () => {
+  const parts = []
+  for (let i = 0; i < 6; i++) {
+    const id = `L${i}`
+    parts.push(lead(id), hist(id, '2026-10-05T11:00:00+05:00', 'note', 'Отправил прайс'), hist(id, '2026-12-03T11:00:00+05:00', 'note', 'Отправил прайс'))
+  }
+  const db = createFakeDb(seed(parts))
+  const a = await run(db, { maxReads: 60 })
+  const b = await run(db, { maxReads: 5000 })
+  assert.equal(b.complete, true)
+  assert.ok(b.readsTotal >= b.reads)
+  for (let i = 0; i < 6; i++) assert.ok(monthDoc(db, `L${i}`))
+  assert.ok(a.reads <= 60 + 20, `срез не должен сильно превышать лимит: ${a.reads}`)
+})
+
+test('«Выбыли с прошлого месяца»: для декабря прошлый месяц берётся из стартового счётчика', async () => {
+  const db = createFakeDb(
+    seed([
+      lead('D1', start(1, true)),
+      lead('D2', start(1, false)),
+      hist('D1', '2026-12-03T11:00:00+05:00', 'note', 'Написал клиенту'),
+      hist('D2', '2026-12-03T11:00:00+05:00', 'note', 'Написал клиенту'),
+    ]),
+  )
+  await run(db)
+  const page = await S.reviewPage(db, { month: '2026-12' })
+  const byId = Object.fromEntries(page.rows.map((r) => [r.clientId, r]))
+  assert.equal(byId.D1.prevQualified, true)
+  assert.equal(byId.D1.qualified, false)
+  assert.equal(byId.D2.prevQualified, false)
+})

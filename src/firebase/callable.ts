@@ -535,7 +535,7 @@ export interface LeadShadowEstimate {
   asOf: string
   counts: { clients: number; history: number; states: number }
   leadsUpperBound: number
-  reads: { ingest: number; stateScan: number; clientsAndStates: number; eventsPerLead: number; total: number }
+  reads: { ingest: number; stateScan: number; clientsAndStates: number; eventsPerLead: number; priorContracts?: number; total: number }
   runsOfLimit: number
   limitPerRun: number
   note: string
@@ -605,6 +605,7 @@ export interface LeadReviewRow {
   manager: { id: string | null; name: string; exact: boolean; note: string | null } | null
   category: 'fabric' | 'finished' | 'europe' | 'unset'
   qualified: boolean
+  prevQualified: boolean
   review: string | null
   rule: string
   reason: string

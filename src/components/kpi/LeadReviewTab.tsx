@@ -45,11 +45,6 @@ export function monthOptionsFrom(start: string, now = new Date()): string[] {
   return out.reverse()
 }
 
-function prevMonth(month: string): string {
-  const [y, m] = month.split('-').map(Number)
-  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`
-}
-
 function group(row: LeadReviewRow): 'in' | 'check' | 'out' {
   if (row.qualified) return 'in'
   return row.review ? 'check' : 'out'
@@ -224,7 +219,6 @@ export function LeadReviewTab({
   const [month, setMonth] = useState(initialMonth && months.includes(initialMonth) ? initialMonth : months[0] || '2026-12')
   const [meta, setMeta] = useState<LeadReviewMeta | null>(null)
   const [rows, setRows] = useState<LeadReviewRow[]>([])
-  const [prevRows, setPrevRows] = useState<LeadReviewRow[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -235,12 +229,9 @@ export function LeadReviewTab({
       const m = await api.meta(month)
       setMeta(m)
       if (m.calculated) {
-        const [cur, prev] = await Promise.all([loadAll(api, month), loadAll(api, prevMonth(month))])
-        setRows(cur)
-        setPrevRows(prev)
+        setRows(await loadAll(api, month))
       } else {
         setRows([])
-        setPrevRows([])
       }
     } catch (err) {
       setError(errorText(err))
@@ -277,13 +268,8 @@ export function LeadReviewTab({
     return [...byManager.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ru'))
   }, [rows])
 
-  const dropped = useMemo(() => {
-    const now = new Map(rows.map((r) => [r.clientId, r]))
-    return prevRows
-      .filter((p) => p.qualified)
-      .map((p) => ({ prev: p, cur: now.get(p.clientId) }))
-      .filter((x) => !x.cur || !x.cur.qualified)
-  }, [rows, prevRows])
+  // «был в KPI в прошлом месяце» берётся из состояния на начало месяца; для декабря это стартовый счётчик
+  const dropped = useMemo(() => rows.filter((r) => r.prevQualified && !r.qualified), [rows])
 
   function exportExcel() {
     const data = rows.map((r) => ({
@@ -408,10 +394,9 @@ export function LeadReviewTab({
               <p className="text-sm text-muted">Нет</p>
             ) : (
               <ul className="space-y-1 text-sm">
-                {dropped.map(({ prev, cur }) => (
-                  <li key={prev.clientId}>
-                    <b>{prev.name || prev.clientId}</b> ({prev.manager?.name || 'менеджер не указан'}):{' '}
-                    {cur ? cur.reason : 'нет в расчёте этого месяца'}
+                {dropped.map((r) => (
+                  <li key={r.clientId}>
+                    <b>{r.name || r.clientId}</b> ({r.manager?.name || 'менеджер не указан'}): {r.reason}
                   </li>
                 ))}
               </ul>

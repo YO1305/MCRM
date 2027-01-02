@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test:firestore-rules": "npx -y firebase-tools@13.35.1 emulators:exec --only firestore --project demo-mcrm-rules \"node --test tests/firestoreRules.test.mjs tests/firestoreRulesStages.test.mjs\"",
-    "test:rules": "node --test shared/__tests__/leadRules.test.js",
+    "test:rules": "node --test shared/__tests__/leadRules.test.js shared/__tests__/leadRulesStep41.test.js",
     "test:lead-shadow": "node --test functions/__tests__/leadShadow.test.js functions/__tests__/leadShadowStep4.test.js",
     "test:settings": "node --test tests/kpiSettings.test.ts",
     "test:report": "node --test tests/presentationReport.test.ts",

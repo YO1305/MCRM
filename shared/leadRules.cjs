@@ -16,11 +16,12 @@ const WAIT_STATUSES = [
 ]
 const SERVICE_TYPES = ['created', 'sales_assigned', 'wait_status']
 
-/** Сила события: milestone > strong > normal > weak > none */
+/** Сила события: milestone > strong > normal > half (полшага) > weak > none */
 const KIND_STRENGTH = {
   contract_signed: 'milestone', deal: 'milestone', client_visit: 'milestone',
   price_sent: 'strong', samples: 'strong', brief_received: 'strong', contract_work: 'strong', call_result: 'strong', stage_forward: 'strong',
   client_reply: 'normal', step_done: 'normal',
+  catalog_sent: 'half',
   message_sent: 'weak', note: 'weak',
   plan: 'none', waiting: 'none', internal: 'none', negative: 'none', refusal: 'none',
 }
@@ -35,13 +36,22 @@ const NEGATIVE = re(`${L}не\\s+(?:был[аио]?\\s+)?(?:отправ|нап�
 const PLAN = re(`^\\s*(?:следующий шаг|план|нужно|надо|написать|позвонить|подготовить|отправить|направить|уточнить|напомнить|связаться)${R}`)
 const REFUSAL = re(`отказал(?:ся|ись|ась)${R}|выбрали друг|${L}не\\s+интерес|неактуальн|${L}не\\s+актуальн`)
 
+// «договор», но не «договорились» и не «договорённость»
+const CONTRACT = `(?:контракт[а-яё]*|договор(?![иё])[а-яё]*)`
+const FUTURE = re(`${L}(?:направлю|отправлю|вышлю|пришлю|скину|предоставлю|подготовлю|направим|отправим|вышлем)${R}`)
+const DONE_VERB = re(`${L}(?:отправил|направил|выслал|скинул|передал|предоставил|получил)[аи]?${R}`)
+
 const TEXT_RULES = [
-  ['contract_signed', re(`(?:контракт|договор)[^.]*${L}подписан[аы]?\\s+(?:обеими|двумя|с обеих)|(?:обе стороны|обеими сторонами)[^.]*подписа|клиент[^.,]*${L}подписал[аи]?\\s+(?:контракт|договор)`)],
+  // наша сторона подписала: клиент ещё не подписал, это работа по договору
+  ['contract_work', re(`подписан[а-яё]*\\s+(?:нашей\\s+стороной|с\\s+нашей\\s+стороны)|наша\\s+сторона\\s+подписал[аи]?${R}`)],
+  ['contract_signed', re(`${CONTRACT}[^.]*${L}(?:был[аио]?\\s+)?подписан[аы]?${R}|${CONTRACT}[^.]*${L}подписан[аы]?\\s+(?:обеими|двумя|с обеих)|(?:обе стороны|обеими сторонами)[^.]*подписа|клиент[^.,]*${L}подписал[аи]?\\s+${CONTRACT}`)],
   ['client_visit', re(`(?:клиент|заказчик|гост|делегац)[^.]*(?:посетил|приехал|побывал)|(?:посетил|приехал)[аи]?[^.]*(?:фабрик|производств|шоурум|офис)|встретились${R}`)],
-  ['contract_work', re('контракт|договор')],
+  ['contract_work', re(`${L}${CONTRACT}|протокол\\s+разногласий|согласовани[ея][^.]*условиям?\\s+оплат|направлен[а-яё]*\\s+на\\s+согласование\\s+в\\s+головной\\s+офис`)],
+  ['message_sent', re(`(?:отправил|направил|выслал|скинул)[аи]?\\s+(?:нам\\s+|клиенту\\s+)?(?:видео|фото)[а-яё]*\\s+с\\s+образц`)],
   ['price_sent', re(`(?:отправил|направил|выслал|скинул|предоставил)[аи]?${R}[^.]*(?:прайс|цен|расч[её]т|${L}кп${R}|коммерческ)|(?:прайс|расч[её]т|${L}кп${R})[^.]*(?:отправлен|направлен|выслан)`)],
   ['samples', re(`(?:отправил|направил|выслал|передал|получил)[аи]?${R}[^.]*(?:образ[е]?ц|выкрас)|(?:образ[е]?ц|выкрас)[^.]*(?:отправлен|получен|доставлен|передан)`)],
   ['brief_received', re(`(?:прислал|получил|отправил)[аи]?${R}[^.]*(?:${L}тз${R}|заявк|техзадани|спецификаци)|(?:${L}тз${R}|заявк|спецификаци)[^.]*получен`)],
+  ['catalog_sent', re(`(?:отправил|направил|выслал|скинул|переслал|предоставил)[аи]?${R}[^.]*(?:каталог|дизайн)|(?:каталог|дизайн)[а-яё]*[^.]*(?:отправлен|направлен|выслан)`)],
   ['call_result', re('созвонил|поговорили|обсудил|провели (?:звонок|встречу|переговоры)')],
   ['client_reply', re('(?:клиент|заказчик)[а-яё]*[^.]*(?:уточнил|запросил|прислал|подтвердил|ответил|вернул|сообщил|попросил|согласил|предложил)')],
   ['message_sent', re(`${L}(?:написал|напомнил|отправил|направил|спросил|ответил)[аи]?${R}`)],
@@ -82,6 +92,7 @@ function classifyText(text) {
   if (REFUSAL.test(t)) return 'refusal'
   if (PLAN.test(t)) return 'plan'
   if (NEGATIVE.test(t)) return 'negative'
+  if (FUTURE.test(t) && !DONE_VERB.test(t)) return 'plan'
   const hit = TEXT_RULES.find(([, rx]) => rx.test(t))
   return hit ? hit[0] : 'note'
 }
@@ -122,6 +133,25 @@ function extractEvents(entry) {
   return out
 }
 
+/**
+ * Дата подписания договора ДО расчётного месяца (в текущем цикле): из текста записей
+ * (contract_signed) или перехода в «Сделка». Этап «Договор» сам по себе не считается.
+ * input.priorHistory – записи до месяца, input.priorContract – дата, найденная раньше и сохранённая.
+ */
+function priorContractDate(input, state) {
+  const monthStart = `${input.month}-01`
+  const from = state.cycleFrom || '0000-00-00'
+  const dates = []
+  if (input.priorContract) dates.push(input.priorContract)
+  for (const entry of [...(input.priorHistory || []), ...(input.history || [])]) {
+    for (const e of extractEvents(entry)) {
+      if ((e.kind === 'contract_signed' || e.kind === 'deal') && e.date < monthStart) dates.push(e.date)
+    }
+  }
+  const found = dates.filter((d) => d >= from).sort()
+  return found[0] || null
+}
+
 function collectEvents(history, month, asOf) {
   const sorted = [...history].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
   let list = []
@@ -144,27 +174,29 @@ function collectEvents(history, month, asOf) {
 const initialState = () => ({ cycle: 1, paidMonths: 0, countedPrev: false, waitUsed: false, contractCounted: false, gapAfterLimit: false })
 
 /**
- * @param input { stage, waitStatus, history, month, asOf?, state?, manual?: 'include'|'exclude' }
+ * @param input { stage, waitStatus, history, month, asOf?, state?, manual?: 'include'|'exclude', priorHistory?, priorContract? }
  *   stage и waitStatus – на КОНЕЦ месяца, а не сегодняшние.
  * @returns { qualified, review, rule, reason, events, ignored, state }
  */
 function decideLeadMonth(input) {
   const state = { ...initialState(), ...(input.state || {}) }
   const all = collectEvents(input.history || [], input.month, input.asOf)
-  const events = all.filter((e) => ['milestone', 'strong', 'normal'].includes(e.strength))
+  const events = all.filter((e) => ['milestone', 'strong', 'normal', 'half'].includes(e.strength))
+  const real = events.filter((e) => e.strength !== 'half')
   const ignored = all.filter((e) => !events.includes(e))
   const silent = all.filter((e) => e.kind !== 'plan').length === 0
   const milestone = events.find((e) => e.strength === 'milestone')
   const contract = events.find((e) => e.kind === 'contract_signed' || e.kind === 'deal')
   const days = new Set(events.map((e) => e.date)).size
-  const limit = state.paidMonths >= MAX_PAID_MONTHS || state.contractCounted
+  const signedBefore = priorContractDate(input, state)
+  const limit = state.paidMonths >= MAX_PAID_MONTHS || state.contractCounted || Boolean(signedBefore)
 
   const no = (rule, reason, review = null) => ({
     qualified: false, review, rule, reason, events, ignored,
     state: { ...state, countedPrev: false, waitUsed: false, gapAfterLimit: limit && (state.gapAfterLimit || silent) },
   })
   const yes = (rule, reason, extra = {}) => {
-    const base = extra.newCycle ? { ...initialState(), cycle: state.cycle + 1 } : state
+    const base = extra.newCycle ? { ...initialState(), cycle: state.cycle + 1, cycleFrom: `${input.month}-01` } : state
     const paidMonths = Math.min(MAX_PAID_MONTHS, base.paidMonths + 1)
     return {
       qualified: true, review: extra.review || null, rule, events, ignored,
@@ -173,6 +205,9 @@ function decideLeadMonth(input) {
     }
   }
   const meets = milestone || (events.some((e) => e.strength === 'strong') && days >= 2)
+  const limitReason = signedBefore
+    ? `Договор подписан ${signedBefore.slice(8)}.${signedBefore.slice(5, 7)}.${signedBefore.slice(0, 4)}, платим только за месяц подписания`
+    : state.contractCounted ? 'Договор уже засчитан раньше' : '3 месяца уже засчитаны'
 
   if (input.manual === 'exclude') return no('manual', 'Убран начальником')
   if (input.manual === 'include') return yes('manual', 'Засчитан начальником', { newCycle: limit && state.gapAfterLimit })
@@ -180,15 +215,16 @@ function decideLeadMonth(input) {
   if (CLOSED_STAGES.includes(input.stage)) return no('closed', 'Лид закрыт: отказ, провалено или заброшено')
   if (limit) {
     if (state.gapAfterLimit && meets) return no('new_cycle', 'Клиент вернулся после перерыва: подтвердите новый цикл', 'new_cycle')
-    return no('limit', state.contractCounted ? 'Договор уже засчитан раньше' : '3 месяца уже засчитаны')
+    return no('limit', limitReason)
   }
   if (milestone) return yes('result', `Результат ${milestone.date}: «${milestone.quote}»`)
   if (input.waitStatus === FULL_PAUSE) return no('pause', 'Полная пауза')
   if (state.countedPrev) {
-    if (events.length) return yes('continue', `Работа продолжается: событий ${events.length}, дней ${days}`)
+    if (real.length) return yes('continue', `Работа продолжается: событий ${events.length}, дней ${days}`)
     if (WAIT_STATUSES.includes(input.waitStatus)) {
       return state.waitUsed ? no('wait_over', 'Второй месяц подряд только ожидание') : yes('wait', `${input.waitStatus}: первый месяц ожидания`, { wait: true })
     }
+    if (events.length) return no('catalog_only', 'Отправлен только каталог или дизайны: для продолжения нужно ещё одно событие')
     return no('silent', silent ? 'Записей о работе нет, причина ожидания не указана' : 'Есть только слабые записи')
   }
   if (meets) return yes('criteria', `Критерии выполнены: событий ${events.length}, дней ${days}`)

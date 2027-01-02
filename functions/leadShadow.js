@@ -25,6 +25,8 @@ const LEAD_CHUNK = 20
 const LOCK_STALE_MS = 5 * 60 * 1000
 const VISIT_LOOKBACK_MS = 90 * 24 * 3600 * 1000
 const PER_LEAD_READS = 8
+// lead_events хранит историю только с первого рассчитанного месяца; что было раньше, ищем в client_history один раз
+const INGEST_FROM_MONTH = A.nextMonth(START_MONTH)
 
 function httpError(status, code, message) {
   const err = new Error(message)
@@ -75,8 +77,10 @@ function categoryOf(client) {
 }
 
 /** Решение по одному лиду: чистая часть, без базы. Возвращает документ lead_month. */
-function computeLeadMonth({ clientId, client, entries, month, asOf, base, runId, manual, calcDate }) {
+function computeLeadMonth({ clientId, client, entries, priorEntries, priorContract, month, asOf, base, runId, manual, calcDate }) {
   const input = A.buildLeadMonthInput(client, entries, { month, asOf, state: base })
+  if (priorEntries?.length) input.priorHistory = priorEntries
+  if (priorContract) input.priorContract = priorContract
   if (manual) input.manual = manual.decision === 'exclude' ? 'exclude' : 'include'
   const d = decideLeadMonth(input)
   return {
@@ -119,6 +123,35 @@ function entriesForMonth(eventDocs, month, asOf) {
       fromStage: e.fromStage ?? null,
       toStage: e.toStage ?? null,
     }))
+}
+
+/** Записи до месяца (для поиска подписанного договора); stage и пауза по ним не считаются. */
+function priorEntriesOf(eventDocs, month) {
+  return eventDocs
+    .filter((e) => e.ym < month)
+    .map((e) => ({ id: e.historyId, date: e.date, createdAtMs: e.createdAtMs, type: e.type, text: e.text, fromStage: e.fromStage ?? null, toStage: e.toStage ?? null }))
+}
+
+/**
+ * Договор, подписанный до первого рассчитанного месяца: читаем историю лида один раз
+ * (client_history по clientId, без составного индекса) и сохраняем результат в lead_kpi_state.priorContract.
+ */
+async function findPriorContract(db, clientId, read) {
+  const cutoffMs = A.monthStartMs(INGEST_FROM_MONTH)
+  const snap = await db.collection('client_history').where('clientId', '==', clientId).get()
+  read(Math.max(1, snap.size))
+  let found = null
+  for (const doc of snap.docs) {
+    const data = doc.data() || {}
+    const ms = A.toMillis(data.createdAt)
+    if (ms == null || ms >= cutoffMs) continue
+    const entry = A.entryFromHistory(doc.id, data)
+    if (!entry) continue
+    for (const e of extractEvents(entry)) {
+      if ((e.kind === 'contract_signed' || e.kind === 'deal') && (!found || e.date < found)) found = e.date
+    }
+  }
+  return { date: found, checkedAt: new Date().toISOString() }
 }
 
 function baseStateFor({ st, client, month }) {
@@ -512,12 +545,23 @@ async function runLeadMonthLocked(db, opts, lock, now, prepaidReads) {
           }
           const evSnap = await db.collection('lead_events').where('clientId', '==', id).get()
           read(Math.max(1, evSnap.size))
-          const entries = entriesForMonth(evSnap.docs.map((d) => d.data()), month, job.asOf)
-          const doc = computeLeadMonth({ clientId: id, client, entries, month, asOf: job.asOf, base, runId, manual, calcDate: A.tashkentDate(now) })
+          const evDocs = evSnap.docs.map((d) => d.data())
+          const entries = entriesForMonth(evDocs, month, job.asOf)
+          const priorEntries = priorEntriesOf(evDocs, month)
+          const common = { clientId: id, client, entries, priorEntries, month, asOf: job.asOf, base, runId, manual, calcDate: A.tashkentDate(now) }
+          let priorCache = st?.priorContract || null
+          let doc = computeLeadMonth({ ...common, priorContract: priorCache?.date || null })
+          const createdDate = A.tashkentDate(client.createdAt) || (typeof client.openedDate === 'string' ? client.openedDate : null)
+          const hasOldHistory = !createdDate || createdDate < `${INGEST_FROM_MONTH}-01`
+          if (!priorCache && hasOldHistory && doc.rule !== 'closed' && doc.rule !== 'manual') {
+            priorCache = await findPriorContract(db, id, read)
+            if (priorCache.date) doc = computeLeadMonth({ ...common, priorContract: priorCache.date })
+          }
           batch.set(db.collection('lead_month').doc(`${id}_${month}`), { ...doc, computedAt: FieldValue.serverTimestamp() })
           batch.set(db.collection('lead_kpi_state').doc(id), {
             clientId: id,
             ...(st?.start ? { start: st.start } : {}),
+            ...(priorCache ? { priorContract: priorCache } : {}),
             before: { ...(st?.before || {}), [month]: base, [A.nextMonth(month)]: doc.stateAfter },
             after: { ...(st?.after || {}), [month]: doc.stateAfter },
             updatedAt: FieldValue.serverTimestamp(),
@@ -614,23 +658,30 @@ async function estimateLeadMonth(db, month, opts = {}) {
   } catch {
     visits = 0
   }
+  let priorContracts = 0
+  try {
+    const older = await countOf(db.collection('client_history').where('createdAt', '<', new Date(A.monthStartMs(INGEST_FROM_MONTH))))
+    priorContracts = older || 0
+  } catch {
+    priorContracts = 0
+  }
   const touchedMax = Math.min(history + visits, clients)
   const leads = states + touchedMax
   const ingest = history + visits
   const scan = Math.max(1, states)
   const perLead = 3 * leads
   const events = history + visits + leads
-  const total = ingest + scan + perLead + events
+  const total = ingest + scan + perLead + events + priorContracts
   return {
     ok: true,
     month,
     asOf,
-    counts: { clients, history, states, visitsBefore: visits },
+    counts: { clients, history, states, visitsBefore: visits, historyBeforeIngest: priorContracts },
     leadsUpperBound: leads,
-    reads: { ingest, stateScan: scan, clientsStatesManual: perLead, eventsPerLead: events, total },
+    reads: { ingest, stateScan: scan, clientsStatesManual: perLead, eventsPerLead: events, priorContracts, total },
     runsOfLimit: Math.max(1, Math.ceil(total / RUN_READ_LIMIT)),
     limitPerRun: RUN_READ_LIMIT,
-    note: 'Верхняя оценка. Подсчёт самим агрегатом стоит около одного чтения на 1000 документов.',
+    note: 'Верхняя оценка. Поиск договоров, подписанных до первого месяца, читает старую историю лидов один раз (priorContracts), результат сохраняется. Подсчёт самим агрегатом стоит около одного чтения на 1000 документов.',
   }
 }
 
@@ -824,6 +875,8 @@ async function recomputeLeadChain(db, { clientId, fromMonth, now, runId }) {
       clientId,
       client,
       entries: entriesForMonth(events, m, prev.asOf),
+      priorEntries: priorEntriesOf(events, m),
+      priorContract: st.priorContract?.date || null,
       month: m,
       asOf: prev.asOf,
       base,
@@ -905,6 +958,7 @@ function reviewRow(doc) {
     rule: doc.rule,
     reason: doc.reason,
     status: unifiedStatus(doc),
+    prevQualified: Boolean(doc.stateBefore?.countedPrev),
     paidMonths: doc.stateAfter?.paidMonths ?? 0,
     cycle: doc.stateAfter?.cycle ?? 1,
     events: doc.events || [],

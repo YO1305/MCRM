@@ -34,6 +34,7 @@ function StartCounters() {
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [calculated, setCalculated] = useState<string[]>([])
+  const [ask, setAsk] = useState<'zero' | 'save' | null>(null)
 
   async function load() {
     setLoading(true)
@@ -76,38 +77,36 @@ function StartCounters() {
     setRows((prev) => prev.map((r) => (r.clientId === id ? { ...r, ...p, touched: true } : r)))
   }
 
+  const restToZero = () => rows.filter((r) => !r.hasStart && !r.touched && !isNonZero(r))
+
   function zeroTheRest() {
-    const rest = rows.filter((r) => !r.hasStart && !r.touched && !isNonZero(r))
-    if (!rest.length) {
+    if (!restToZero().length) {
       setMessage('Все лиды уже заполнены')
       return
     }
-    if (
-      !window.confirm(
-        `Всем лидам без сохранённого счётчика (${rest.length}) поставить 0 месяцев, «не был в KPI», «договор не засчитан»? Потом нажмите «Сохранить».`,
-      )
-    ) {
-      return
-    }
+    setAsk('zero')
+  }
+
+  function doZero() {
+    const rest = restToZero()
     const ids = new Set(rest.map((r) => r.clientId))
     setRows((prev) => prev.map((r) => (ids.has(r.clientId) ? { ...r, touched: true } : r)))
     setMessage(`Отмечено к сохранению: ${rest.length}`)
+    setAsk(null)
   }
 
-  async function save() {
-    const items = rows.filter((r) => r.touched)
-    if (!items.length) {
+  function save() {
+    if (!rows.some((r) => r.touched)) {
       setMessage('Нет изменений')
       return
     }
-    if (
-      calculated.length &&
-      !window.confirm(
-        `Месяц уже рассчитан (${calculated.join(', ')}). После изменения счётчиков эти лиды получат пометку «нужен пересчёт», и расчёт надо повторить. Сохранить?`,
-      )
-    ) {
-      return
-    }
+    if (calculated.length) setAsk('save')
+    else void doSave()
+  }
+
+  async function doSave() {
+    setAsk(null)
+    const items = rows.filter((r) => r.touched)
     setSaving(true)
     setError('')
     try {
@@ -150,6 +149,21 @@ function StartCounters() {
           Уже рассчитано: {calculated.join(', ')}. Изменение счётчиков потребует повторить расчёт.
         </p>
       )}
+      {ask && (
+        <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>
+            {ask === 'zero'
+              ? `Всем лидам без сохранённого счётчика (${restToZero().length}) поставить 0 месяцев, «не был в KPI», «договор не засчитан»? Потом нажмите «Сохранить».`
+              : `Месяц уже рассчитан (${calculated.join(', ')}). После изменения счётчиков эти лиды получат пометку «нужен пересчёт», и расчёт надо повторить. Сохранить?`}
+          </p>
+          <div className="flex gap-2">
+            <Button onClick={() => (ask === 'zero' ? doZero() : void doSave())} disabled={saving}>
+              {ask === 'zero' ? 'Да, поставить 0' : 'Да, сохранить'}
+            </Button>
+            <Button onClick={() => setAsk(null)}>Отмена</Button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => void load()} disabled={loading}>
           {loading ? 'Загружаю…' : rows.length ? 'Загрузить заново' : 'Загрузить лиды'}
@@ -159,7 +173,7 @@ function StartCounters() {
             <Button onClick={zeroTheRest} disabled={saving}>
               Остальным поставить 0
             </Button>
-            <Button onClick={() => void save()} disabled={saving}>
+            <Button onClick={save} disabled={saving}>
               {saving ? 'Сохраняю…' : 'Сохранить'}
             </Button>
             <input

@@ -108,6 +108,7 @@ export default async function handler(req, res) {
       force: req.method === 'POST' ? body.force !== false : Boolean(body.force),
       month: body.month ? String(body.month) : undefined,
       runStartedAt: body.runStartedAt ? String(body.runStartedAt) : undefined,
+      candidateIds: Array.isArray(body.candidateIds) ? body.candidateIds.map(String) : undefined,
       timeBudgetMs: Number(body.timeBudgetMs) || 45000,
     })
     return res.status(200).json(result)

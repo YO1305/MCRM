@@ -266,14 +266,21 @@ test('стартовые счётчики: проверка значений и 
   assert.equal(d.start.by, 'h')
 })
 
-test('красная полоса: успешного запуска не было больше 26 часов', async () => {
-  const db = createFakeDb({
+test('красная полоса: только после включения ночного запуска', async () => {
+  const seedUsers = {
     'users/u1': { role: 'admin', name: 'A' },
     'users/u2': { role: 'head', position: 'head' },
     'users/u3': { role: 'employee', position: 'leads_manager_1' },
     'users/u4': { role: 'admin', isActive: false },
     'job_runs/last_success': { finishedAt: '2027-01-03T00:00:00.000Z', month: '2026-12' },
-  })
+  }
+  const off = createFakeDb(seedUsers)
+  const h0 = await S.leadJobHealth(off, { now: NOW })
+  assert.equal(h0.nightlyEnabled, false)
+  assert.equal(h0.stale, false)
+  assert.equal((await S.notifyStaleLeadJob(off, h0, { now: NOW })).notified, 0)
+
+  const db = createFakeDb({ ...seedUsers, 'job_runs/nightly_config': { enabled: true } })
   const h = await S.leadJobHealth(db, { now: NOW })
   assert.equal(h.stale, true)
   const n1 = await S.notifyStaleLeadJob(db, h, { now: NOW })

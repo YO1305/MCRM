@@ -77,7 +77,7 @@ export default async function handler(req, res) {
       return res.status(200).json(await listStartCandidates(db, { afterId: body.afterId, limit: body.limit }))
     }
     if (action === 'start-save') {
-      return res.status(200).json(await saveStartCounters(db, { items: body.items, uid: caller.uid }))
+      return res.status(200).json(await saveStartCounters(db, { items: body.items, uid: caller.uid, confirmRecalc: Boolean(body.confirmRecalc) }))
     }
     if (action === 'run') {
       const result = await runLeadMonth(db, {

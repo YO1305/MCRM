@@ -15,7 +15,16 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : 'Ошибка'
 }
 
-type Row = StartCounterItem & { name: string; stage: string; manager: string; touched: boolean }
+type Row = StartCounterItem & {
+  name: string
+  stage: string
+  manager: string
+  closed: boolean
+  hasStart: boolean
+  touched: boolean
+}
+
+const isNonZero = (r: Row) => r.monthsCounted > 0 || r.inKpiMonth || r.contractCounted
 
 function StartCounters() {
   const [rows, setRows] = useState<Row[]>([])
@@ -23,6 +32,8 @@ function StartCounters() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const [calculated, setCalculated] = useState<string[]>([])
 
   async function load() {
     setLoading(true)
@@ -31,17 +42,22 @@ function StartCounters() {
     try {
       const all: StartCounterLead[] = []
       let after: string | null = null
+      let months: string[] = []
       do {
         const page = await leadShadow.startList(after)
         all.push(...page.leads)
+        if (page.calculatedMonths) months = page.calculatedMonths
         after = page.nextAfterId
       } while (after)
+      setCalculated(months)
       setRows(
         all.map((l) => ({
           clientId: l.id,
           name: l.name,
           stage: l.stage,
           manager: l.assignedToName,
+          closed: Boolean(l.closed),
+          hasStart: Boolean(l.start),
           monthsCounted: l.start?.monthsCounted ?? 0,
           inKpiMonth: l.start?.inKpiMonth ?? false,
           contractCounted: l.start?.contractCounted ?? false,
@@ -60,10 +76,36 @@ function StartCounters() {
     setRows((prev) => prev.map((r) => (r.clientId === id ? { ...r, ...p, touched: true } : r)))
   }
 
+  function zeroTheRest() {
+    const rest = rows.filter((r) => !r.hasStart && !r.touched && !isNonZero(r))
+    if (!rest.length) {
+      setMessage('Все лиды уже заполнены')
+      return
+    }
+    if (
+      !window.confirm(
+        `Всем лидам без сохранённого счётчика (${rest.length}) поставить 0 месяцев, «не был в KPI», «договор не засчитан»? Потом нажмите «Сохранить».`,
+      )
+    ) {
+      return
+    }
+    const ids = new Set(rest.map((r) => r.clientId))
+    setRows((prev) => prev.map((r) => (ids.has(r.clientId) ? { ...r, touched: true } : r)))
+    setMessage(`Отмечено к сохранению: ${rest.length}`)
+  }
+
   async function save() {
     const items = rows.filter((r) => r.touched)
     if (!items.length) {
       setMessage('Нет изменений')
+      return
+    }
+    if (
+      calculated.length &&
+      !window.confirm(
+        `Месяц уже рассчитан (${calculated.join(', ')}). После изменения счётчиков эти лиды получат пометку «нужен пересчёт», и расчёт надо повторить. Сохранить?`,
+      )
+    ) {
       return
     }
     setSaving(true)
@@ -77,9 +119,11 @@ function StartCounters() {
             inKpiMonth,
             contractCounted,
           })),
+          calculated.length > 0,
         )
       }
-      setRows((prev) => prev.map((r) => ({ ...r, touched: false })))
+      const saved = new Set(items.map((r) => r.clientId))
+      setRows((prev) => prev.map((r) => (saved.has(r.clientId) ? { ...r, touched: false, hasStart: true } : r)))
       setMessage(`Сохранено: ${items.length}`)
     } catch (err) {
       setError(errorText(err))
@@ -88,22 +132,44 @@ function StartCounters() {
     }
   }
 
+  const needle = search.trim().toLowerCase()
+  const visible = rows
+    .filter((r) => !needle || r.name.toLowerCase().includes(needle) || r.manager.toLowerCase().includes(needle))
+    .sort((a, b) => Number(isNonZero(b)) - Number(isNonZero(a)))
+
   return (
     <Card className="space-y-3">
       <h3 className="font-semibold">Стартовые счётчики на конец ноября 2026</h3>
       <p className="text-sm text-muted">
         По каждому лиду укажите, сколько месяцев уже засчитано (0–3), был ли он в KPI в ноябре и
         засчитан ли договор. Пока счётчики не заполнены, декабрь не считается. Лиды, созданные в
-        декабре, вводить не нужно.
+        декабре, вводить не нужно. Лиды, закрытые после 30.11.2026, тоже в списке (помечены).
       </p>
+      {calculated.length > 0 && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Уже рассчитано: {calculated.join(', ')}. Изменение счётчиков потребует повторить расчёт.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => void load()} disabled={loading}>
           {loading ? 'Загружаю…' : rows.length ? 'Загрузить заново' : 'Загрузить лиды'}
         </Button>
         {rows.length > 0 && (
-          <Button onClick={() => void save()} disabled={saving}>
-            {saving ? 'Сохраняю…' : 'Сохранить'}
-          </Button>
+          <>
+            <Button onClick={zeroTheRest} disabled={saving}>
+              Остальным поставить 0
+            </Button>
+            <Button onClick={() => void save()} disabled={saving}>
+              {saving ? 'Сохраняю…' : 'Сохранить'}
+            </Button>
+            <input
+              type="search"
+              placeholder="Поиск по имени или менеджеру"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="rounded-lg border border-gray-200 bg-surface px-3 py-2 text-sm"
+            />
+          </>
         )}
         {message && <span className="text-sm text-emerald-600">{message}</span>}
         {error && <span className="text-sm text-danger">{error}</span>}
@@ -121,9 +187,12 @@ function StartCounters() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {visible.map((r) => (
                 <tr key={r.clientId} className={r.touched ? 'bg-amber-50' : ''}>
-                  <td className="py-1 pr-3">{r.name || r.clientId}</td>
+                  <td className="py-1 pr-3">
+                    {r.name || r.clientId}
+                    {r.closed && <span className="ml-2 rounded bg-gray-100 px-1.5 text-xs text-muted">закрыт</span>}
+                  </td>
                   <td className="py-1 pr-3 text-muted">{r.manager}</td>
                   <td className="py-1 pr-3">
                     <select

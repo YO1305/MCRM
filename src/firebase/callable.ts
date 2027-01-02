@@ -555,6 +555,7 @@ export interface StartCounterLead {
   name: string
   stage: string
   assignedToName: string
+  closed?: boolean
   start: { monthsCounted: number; inKpiMonth: boolean; contractCounted: boolean } | null
 }
 
@@ -572,10 +573,20 @@ export const leadShadow = {
   run: (month: string, runId?: string) =>
     adminApi<LeadShadowRunResult>('/api/lead-shadow', { action: 'run', month, runId }),
   startList: (afterId?: string | null) =>
-    adminApi<{ ok: boolean; leads: StartCounterLead[]; nextAfterId: string | null; reads: number }>(
+    adminApi<{
+      ok: boolean
+      leads: StartCounterLead[]
+      nextAfterId: string | null
+      reads: number
+      calculatedMonths?: string[]
+    }>(
       '/api/lead-shadow',
       { action: 'start-list', afterId },
     ),
-  startSave: (items: StartCounterItem[]) =>
-    adminApi<{ ok: boolean; saved: number }>('/api/lead-shadow', { action: 'start-save', items }),
+  startSave: (items: StartCounterItem[], confirmRecalc = false) =>
+    adminApi<{ ok: boolean; saved: number; flaggedForRecalc: number }>('/api/lead-shadow', {
+      action: 'start-save',
+      items,
+      confirmRecalc,
+    }),
 }

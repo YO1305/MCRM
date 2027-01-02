@@ -40,7 +40,7 @@ export function defaultHeadInput(): HeadPayrollInput {
     daysPlan: 26,
     daysFact: 26,
     company: {
-      bizPlan: 10000000,
+      bizPlan: 0,
       bizFact: 0,
       europePlan: 0.2,
       europeFact: 0,
@@ -108,7 +108,7 @@ export function calcHead(input: HeadPayrollInput, settings: KpiPayrollSettings =
   const fixa = settings.salaries.head * safeRatio(input.daysFact, input.daysPlan)
   const c = input.company
   const companyScore =
-    0.6 * safeRatio(c.bizFact, c.bizPlan) +
+    0.6 * safeRatio(c.bizFact, c.bizPlan > 0 ? c.bizPlan : settings.bizPlan) +
     0.2 * safeRatio(c.europeFact, c.europePlan) +
     0.2 * safeRatio(c.gpFact, c.gpPlan)
   const companyCoeff = kpiCoefficient(companyScore)

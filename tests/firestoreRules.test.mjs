@@ -51,16 +51,20 @@ beforeEach(async () => {
 
 describe('users: создание своего профиля', () => {
   test('новый пользователь создаёт обычный профиль сотрудника', async () => {
-    await assertSucceeds(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position: 'assistant', isActive: true }))
+    await assertSucceeds(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position: 'assistant', isActive: false }))
+  })
+  test('свой профиль только выключенный: isActive true или без поля отклоняется', async () => {
+    await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position: 'assistant', isActive: true }))
+    await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position: 'assistant' }))
   })
   test('новый пользователь не может назначить себе admin / head / viewer', async () => {
     for (const role of ['admin', 'head', 'viewer']) {
-      await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role, position: 'assistant', isActive: true }))
+      await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role, position: 'assistant', isActive: false }))
     }
   })
   test('новый пользователь не может взять должность head или менеджера лидов', async () => {
     for (const position of ['head', 'leads_manager_1', 'operator']) {
-      await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position, isActive: true }))
+      await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'New', role: 'employee', position, isActive: false }))
     }
   })
   test('новый пользователь не может выдать себе разделы и чужой профиль', async () => {
@@ -178,5 +182,74 @@ describe('новые коллекции общих правил', () => {
         await assertFails(updateDoc(doc(db(uid), name, 'x1'), { marker: 2 }))
       }
     }
+  })
+})
+
+describe('isStaff: без профиля и с выключенным профилем данных нет', () => {
+  const entry = { clientId: 'c1', type: 'note', text: 't', authorId: 'ghost', authorName: 'n', createdAt: serverTimestamp() }
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const admin = ctx.firestore()
+      await setDoc(doc(admin, 'users', 'off'), { name: 'Off', role: 'employee', position: 'leads_manager_1', isActive: false })
+      await setDoc(doc(admin, 'users', 'legacy'), { name: 'Old', role: 'employee', position: 'leads_manager_2' })
+      await setDoc(doc(admin, 'client_history', 'h1'), { clientId: 'c1', type: 'note', text: 't', authorId: 'manager' })
+      await setDoc(doc(admin, 'clients', 'c2'), { name: 'Lead2', assignedTo: 'off' })
+      await setDoc(doc(admin, 'call_logs', 'k1'), { clientId: 'c1' })
+      await setDoc(doc(admin, 'contacts', 'ct1'), { name: 'x' })
+      await setDoc(doc(admin, 'tasks', 't1'), { title: 'x', assignedTo: 'off', createdBy: 'admin' })
+    })
+  })
+
+  for (const who of ['newbie', 'off']) {
+    test(`${who}: не читает историю, клиентов, сотрудников, звонки, контакты, задачи`, async () => {
+      await assertFails(getDoc(doc(db(who), 'client_history', 'h1')))
+      await assertFails(getDocs(collection(db(who), 'client_history')))
+      await assertFails(getDoc(doc(db(who), 'clients', 'c1')))
+      await assertFails(getDoc(doc(db(who), 'clients', 'c2')))
+      await assertFails(getDoc(doc(db(who), 'users', 'manager')))
+      await assertFails(getDocs(collection(db(who), 'users')))
+      await assertFails(getDoc(doc(db(who), 'call_logs', 'k1')))
+      await assertFails(getDoc(doc(db(who), 'contacts', 'ct1')))
+      await assertFails(getDoc(doc(db(who), 'tasks', 't1')))
+    })
+    test(`${who}: не пишет историю и звонки`, async () => {
+      await assertFails(addDoc(collection(db(who), 'client_history'), { ...entry, authorId: who }))
+      await assertFails(addDoc(collection(db(who), 'call_logs'), { clientId: 'c1' }))
+      await assertFails(updateDoc(doc(db(who), 'clients', 'c2'), { notes: 'x' }))
+    })
+  }
+
+  test('выключенный сотрудник читает свой профиль, чужой нет; без профиля своего документа нет', async () => {
+    await assertSucceeds(getDoc(doc(db('off'), 'users', 'off')))
+    await assertFails(getDoc(doc(db('off'), 'users', 'manager')))
+    await assertSucceeds(getDoc(doc(db('newbie'), 'users', 'newbie')))
+  })
+
+  test('действующие сотрудники (с isActive и без поля isActive) работают как раньше', async () => {
+    await assertSucceeds(getDoc(doc(db('manager'), 'client_history', 'h1')))
+    await assertSucceeds(getDoc(doc(db('manager'), 'users', 'admin')))
+    await assertSucceeds(getDoc(doc(db('legacy'), 'users', 'admin')))
+    await assertSucceeds(getDoc(doc(db('legacy'), 'call_logs', 'k1')))
+    await assertSucceeds(getDoc(doc(db('viewer'), 'clients', 'c1')))
+    await assertSucceeds(addDoc(collection(db('legacy'), 'client_history'), { ...entry, authorId: 'legacy' }))
+  })
+
+  test('админ добавляет сотрудника (как в callable.ts) и включает выключенный профиль', async () => {
+    await assertSucceeds(setDoc(doc(db('admin'), 'users', 'hired'), { name: 'H', email: 'h@x.y', role: 'employee', position: 'leads_manager_1', isActive: true, hasLogin: true, createdAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(doc(db('admin'), 'users', 'off'), { isActive: true }))
+    await assertSucceeds(getDoc(doc(db('off'), 'clients', 'c2')))
+  })
+
+  test('сотрудник не включает сам себя', async () => {
+    await assertFails(updateDoc(doc(db('off'), 'users', 'off'), { isActive: true }))
+    await assertFails(setDoc(doc(db('newbie'), 'users', 'newbie'), { name: 'N', role: 'employee', position: 'assistant', isActive: true }))
+  })
+
+  test('выключенный админ теряет права админа', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'users', 'admin'), { ...USERS.admin, isActive: false })
+    })
+    await assertFails(getDoc(doc(db('admin'), 'kpi_settings', 'payroll')))
   })
 })

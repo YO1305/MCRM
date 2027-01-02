@@ -14,42 +14,43 @@ service cloud.firestore {
       return get(userPath()).data;
     }
 
-    function isAdmin() {
+    // Сотрудник: профиль есть и не выключен. Без профиля и с isActive == false данных нет.
+    function isStaff() {
       return isSignedIn()
         && exists(userPath())
-        && userDoc().role == 'admin';
+        && userDoc().get('isActive', true) != false;
+    }
+
+    function isAdmin() {
+      return isStaff() && userDoc().role == 'admin';
     }
 
     function hasPosition(position) {
-      return isSignedIn()
-        && exists(userPath())
-        && userDoc().position == position;
+      return isStaff() && userDoc().position == position;
     }
 
     function isHead() {
-      return isSignedIn()
-        && exists(userPath())
-        && (userDoc().position == 'head' || userDoc().role == 'head');
+      return isStaff() && (userDoc().position == 'head' || userDoc().role == 'head');
     }
 
     function isViewer() {
-      return isSignedIn()
-        && exists(userPath())
-        && (userDoc().role == 'viewer' || userDoc().position == 'viewer');
+      return isStaff() && (userDoc().role == 'viewer' || userDoc().position == 'viewer');
     }
 
-    // Свой профиль можно создать только обычным сотрудником без особых прав:
-    // без роли admin/head/viewer, без должности кроме assistant и без списка разделов.
+    // Свой профиль можно создать только выключенным (isActive == false), обычным сотрудником
+    // без особых прав: без роли admin/head/viewer, без должности кроме assistant и без списка
+    // разделов. Включает профиль админ.
     function isSafeSelfProfile() {
       return request.resource.data.keys().hasOnly([
           'id', 'name', 'email', 'role', 'position', 'isActive', 'hasLogin', 'createdAt'
         ])
+        && request.resource.data.get('isActive', true) == false
         && request.resource.data.get('role', 'employee') == 'employee'
         && request.resource.data.get('position', 'assistant') == 'assistant';
     }
 
     match /users/{userId} {
-      allow read: if isSignedIn();
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaff());
       // Свой профиль при регистрации (без повышения прав) ИЛИ админ добавляет сотрудника в команду
       allow create: if isSignedIn()
         && (
@@ -60,11 +61,13 @@ service cloud.firestore {
     }
 
     match /tasks/{taskId} {
-      allow read: if isAdmin()
-        || isHead()
-        || resource.data.assignedTo == request.auth.uid
-        || resource.data.createdBy == request.auth.uid;
-      allow create: if isSignedIn()
+      allow read: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || resource.data.assignedTo == request.auth.uid
+          || resource.data.createdBy == request.auth.uid
+        );
+      allow create: if isStaff()
         && request.resource.data.keys().hasAll([
           'title', 'assignedTo', 'assignedToName', 'createdBy', 'status', 'priority'
         ])
@@ -76,20 +79,26 @@ service cloud.firestore {
           || isHead()
           || request.resource.data.assignedTo == request.auth.uid
         );
-      allow update: if isAdmin()
-        || isHead()
-        || resource.data.assignedTo == request.auth.uid
-        || resource.data.createdBy == request.auth.uid;
-      allow delete: if isAdmin()
-        || isHead()
-        || resource.data.createdBy == request.auth.uid;
+      allow update: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || resource.data.assignedTo == request.auth.uid
+          || resource.data.createdBy == request.auth.uid
+        );
+      allow delete: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || resource.data.createdBy == request.auth.uid
+        );
 
       match /comments/{commentId} {
-        allow read: if isAdmin()
-          || isHead()
-          || get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedTo == request.auth.uid
-          || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid;
-        allow create: if isSignedIn()
+        allow read: if isStaff() && (
+          isAdmin()
+            || isHead()
+            || get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedTo == request.auth.uid
+            || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid
+        );
+        allow create: if isStaff()
           && request.resource.data.authorId == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
@@ -99,33 +108,41 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedTo == request.auth.uid
             || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid
           );
-        allow update, delete: if isAdmin()
-          || resource.data.authorId == request.auth.uid;
+        allow update, delete: if isStaff() && (
+          isAdmin()
+            || resource.data.authorId == request.auth.uid
+        );
       }
     }
 
     match /daily_task_templates/{templateId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin();
     }
 
     match /task_templates/{templateId} {
-      allow read: if isSignedIn();
-      allow create: if isAdmin()
-        || isHead()
-        || (
-          hasPosition('designer')
-          && request.resource.data.userId == request.auth.uid
+      allow read: if isStaff();
+      allow create: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || (
+            hasPosition('designer')
+            && request.resource.data.userId == request.auth.uid
+          )
         );
-      allow delete: if isAdmin()
-        || isHead()
-        || (
-          hasPosition('designer')
-          && resource.data.userId == request.auth.uid
+      allow delete: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || (
+            hasPosition('designer')
+            && resource.data.userId == request.auth.uid
+          )
         );
-      allow update: if isAdmin()
-        || isHead()
-        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow update: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || (isStaff() && resource.data.userId == request.auth.uid)
+        );
     }
 
     // Поля зачёта KPI меняет только сервер (Admin SDK) или админ/начальник.
@@ -148,20 +165,24 @@ service cloud.firestore {
     }
 
     match /clients/{clientId} {
-      allow read: if isAdmin()
-        || isHead()
-        || isViewer()
-        || resource.data.assignedTo == request.auth.uid
-        || resource.data.salesManagerId == request.auth.uid;
-      allow create: if isSignedIn() && !isViewer()
-        && (canManageKpi() || !request.resource.data.keys().hasAny(kpiClientFields()));
-      allow update: if !isViewer()
-        && (
+      allow read: if isStaff() && (
           isAdmin()
+          || isHead()
+          || isViewer()
           || resource.data.assignedTo == request.auth.uid
           || resource.data.salesManagerId == request.auth.uid
-        )
-        && updateKeepsKpiFields();
+        );
+      allow create: if isStaff() && !isViewer()
+        && (canManageKpi() || !request.resource.data.keys().hasAny(kpiClientFields()));
+      allow update: if isStaff() && (
+          !isViewer()
+          && (
+            isAdmin()
+            || resource.data.assignedTo == request.auth.uid
+            || resource.data.salesManagerId == request.auth.uid
+          )
+          && updateKeepsKpiFields()
+        );
       allow delete: if isAdmin();
     }
 
@@ -169,7 +190,7 @@ service cloud.firestore {
       allow read: if isAdmin()
         || hasPosition('leads_manager_1')
         || hasPosition('leads_manager_2');
-      allow create: if isSignedIn();
+      allow create: if isStaff();
       allow update, delete: if isAdmin()
         || hasPosition('leads_manager_1')
         || hasPosition('leads_manager_2');
@@ -177,36 +198,40 @@ service cloud.firestore {
 
     /** Admin-editable dropdown options (status, type, source, …) */
     match /app_option_lists/{listId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow create, update, delete: if isAdmin();
     }
 
     match /client_history/{historyId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       // Автор = вошедший пользователь, время ставит сервер. Админ может писать «от имени»
       // сотрудника в режиме просмотра от его лица.
-      allow create: if isSignedIn() && !isViewer()
+      allow create: if isStaff() && !isViewer()
         && (request.resource.data.authorId == request.auth.uid || isAdmin())
         && request.resource.data.createdAt == request.time;
       allow update, delete: if isAdmin();
     }
 
     match /call_logs/{logId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
+      allow read: if isStaff();
+      allow create: if isStaff();
       allow update, delete: if isAdmin();
     }
 
     match /kpi_plans/{planId} {
-      allow read: if isAdmin() || resource.data.userId == request.auth.uid;
+      allow read: if isStaff() && (
+          isAdmin() || resource.data.userId == request.auth.uid
+        );
       allow write: if isAdmin();
     }
 
     match /kpi_lead_log/{logId} {
-      allow read: if isAdmin()
-        || isHead()
-        || isViewer()
-        || resource.data.assignedTo == request.auth.uid;
+      allow read: if isStaff() && (
+          isAdmin()
+          || isHead()
+          || isViewer()
+          || resource.data.assignedTo == request.auth.uid
+        );
       allow create: if isAdmin();
       allow update, delete: if isAdmin();
     }
@@ -244,17 +269,17 @@ service cloud.firestore {
     }
 
     match /kpi_config/{docId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin();
     }
 
     match /kpi_month_lock/{monthId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin();
     }
 
     match /kpi_rebuild_lock/{monthId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if false;
     }
 
@@ -295,36 +320,40 @@ service cloud.firestore {
     }
 
     match /deletion_requests/{requestId} {
-      allow read: if isAdmin() || resource.data.requestedBy == request.auth.uid;
-      allow create: if isSignedIn()
+      allow read: if isStaff() && (
+          isAdmin() || resource.data.requestedBy == request.auth.uid
+        );
+      allow create: if isStaff()
         && request.resource.data.requestedBy == request.auth.uid
         && request.resource.data.status == 'pending';
       allow update, delete: if isAdmin();
     }
 
     match /departments/{deptId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin();
     }
 
     match /design_requests/{requestId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
-      allow update: if isAdmin()
-        || resource.data.requestedBy == request.auth.uid
-        || hasPosition('designer');
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isStaff() && (
+          isAdmin()
+          || resource.data.requestedBy == request.auth.uid
+          || hasPosition('designer')
+        );
       allow delete: if isAdmin();
     }
 
     match /showroom_items/{itemId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin()
         || isHead()
         || hasPosition('leads_manager_2');
     }
 
     match /showroom_settings/{id} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin()
         || isHead()
         || hasPosition('leads_manager_2');
@@ -334,7 +363,7 @@ service cloud.firestore {
       allow read: if isAdmin()
         || isHead()
         || hasPosition('leads_manager_2');
-      allow create, update: if isSignedIn()
+      allow create, update: if isStaff()
         && (
           isAdmin()
           || isHead()
@@ -398,14 +427,14 @@ service cloud.firestore {
     }
 
     match /dev_projects/{projectId} {
-      allow read: if isSignedIn()
+      allow read: if isStaff()
         && (isAdmin() || isHead() || hasPosition('dev_manager'));
       allow create, update: if isAdmin() || isHead();
       allow delete: if isAdmin();
     }
 
     match /dev_subtasks/{subtaskId} {
-      allow read: if isSignedIn()
+      allow read: if isStaff()
         && (isAdmin() || isHead() || hasPosition('dev_manager'));
       allow create: if isAdmin() || isHead() || hasPosition('dev_manager');
       allow update: if isAdmin()
@@ -414,47 +443,59 @@ service cloud.firestore {
       allow delete: if isAdmin() || isHead();
 
       match /comments/{commentId} {
-        allow read: if isSignedIn()
+        allow read: if isStaff()
           && (isAdmin() || isHead() || hasPosition('dev_manager'));
-        allow create: if isSignedIn()
+        allow create: if isStaff()
           && (isAdmin() || isHead() || hasPosition('dev_manager'))
           && request.resource.data.authorId == request.auth.uid;
-        allow update, delete: if isAdmin()
-          || resource.data.authorId == request.auth.uid;
+        allow update, delete: if isStaff() && (
+          isAdmin()
+            || resource.data.authorId == request.auth.uid
+        );
       }
     }
 
     match /dev_templates/{templateId} {
-      allow read: if isSignedIn()
+      allow read: if isStaff()
         && (isAdmin() || isHead() || hasPosition('dev_manager'));
       allow create, update, delete: if isAdmin() || isHead();
     }
 
     match /milestones/{milestoneId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow create, update: if isAdmin() || hasPosition('dev_manager');
       allow delete: if isAdmin();
     }
 
     match /notifications/{notificationId} {
-      allow read: if isAdmin() || resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn()
+      allow read: if isStaff() && (
+          isAdmin() || resource.data.userId == request.auth.uid
+        );
+      allow create: if isStaff()
         && request.resource.data.keys().hasAll(['userId', 'type', 'title', 'body', 'read'])
         && request.resource.data.userId is string
         && request.resource.data.title is string;
-      allow update, delete: if isAdmin() || resource.data.userId == request.auth.uid;
+      allow update, delete: if isStaff() && (
+          isAdmin() || resource.data.userId == request.auth.uid
+        );
     }
 
     /** AI-generated daily tasks for lead managers (created by Cloud Functions) */
     match /ai_tasks/{taskId} {
-      allow read: if isAdmin() || resource.data.assignedTo == request.auth.uid;
-      allow update: if isAdmin() || resource.data.assignedTo == request.auth.uid;
+      allow read: if isStaff() && (
+          isAdmin() || resource.data.assignedTo == request.auth.uid
+        );
+      allow update: if isStaff() && (
+          isAdmin() || resource.data.assignedTo == request.auth.uid
+        );
       allow create: if isAdmin();
-      allow delete: if isAdmin() || resource.data.assignedTo == request.auth.uid;
+      allow delete: if isStaff() && (
+          isAdmin() || resource.data.assignedTo == request.auth.uid
+        );
     }
 
     match /ai_config/{docId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow create, update, delete: if isAdmin();
 
       match /change_log/{logId} {
@@ -465,7 +506,7 @@ service cloud.firestore {
     }
 
     match /ai_activity_config/{docId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow write: if isAdmin();
     }
 
@@ -484,19 +525,19 @@ service cloud.firestore {
     }
 
     match /shops/{id} {
-      allow read, write: if isSignedIn() && exists(userPath()) && canManageShops();
+      allow read, write: if isStaff() && exists(userPath()) && canManageShops();
     }
 
     match /shop_sales_days/{id} {
-      allow read, write: if isSignedIn() && exists(userPath()) && canManageShops();
+      allow read, write: if isStaff() && exists(userPath()) && canManageShops();
     }
 
     match /shop_stock/{id} {
-      allow read, write: if isSignedIn() && exists(userPath()) && canManageShops();
+      allow read, write: if isStaff() && exists(userPath()) && canManageShops();
     }
 
     match /shop_calculator_settings/{id} {
-      allow read: if isSignedIn() && exists(userPath()) && canManageShops();
+      allow read: if isStaff() && exists(userPath()) && canManageShops();
       allow create, update: if isAdmin();
       allow delete: if isAdmin();
     }

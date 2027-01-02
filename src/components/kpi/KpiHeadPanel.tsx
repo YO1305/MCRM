@@ -65,7 +65,7 @@ export function KpiHeadPanel({ month }: { month: string }) {
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <NumField
-            label="Бизнес-план, план"
+            label="Бизнес-план, план (пусто = из настроек)"
             value={head.company.bizPlan}
             onChange={(e) =>
               patch({ company: { ...head.company, bizPlan: Number(e.target.value) } })

@@ -28,3 +28,9 @@ test('normalize: берёт числа, остальное превращает 
   assert.equal('unknown' in s, false)
   assert.equal(kpiSettingsHaveValues(s), true)
 })
+
+test('bizPlan: число берётся, мусор превращается в ноль', () => {
+  assert.equal(normalizeKpiSettings({ bizPlan: 5 }).bizPlan, 5)
+  assert.equal(normalizeKpiSettings({ bizPlan: 'x' }).bizPlan, 0)
+  assert.equal(emptyKpiSettings().bizPlan, 0)
+})

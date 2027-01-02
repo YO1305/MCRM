@@ -172,6 +172,7 @@ export function KpiSettingsPanel({
       <Card className="space-y-3">
         <h3 className="font-semibold">Выставки и дизайнер</h3>
         <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Бизнес-план компании (план по умолчанию)" value={draft.bizPlan} onChange={(n) => update((d) => { d.bizPlan = n })} />
           <Field label="Выставка международная" value={draft.exhibitionBonuses.international} onChange={(n) => update((d) => { d.exhibitionBonuses.international = n })} />
           <Field label="Выставка региональная" value={draft.exhibitionBonuses.regional} onChange={(n) => update((d) => { d.exhibitionBonuses.regional = n })} />
           <Field label="Дизайнер: ролик" value={draft.designerRates.video} onChange={(n) => update((d) => { d.designerRates.video = n })} />

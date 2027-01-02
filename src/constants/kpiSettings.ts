@@ -16,6 +16,8 @@ export interface KpiPayrollSettings {
   certTariffs: { iso: number; betterWork: number; oekoFabric: number; oekoGp: number; bsci: number }
   exhibitionBonuses: { international: number; regional: number }
   designerRates: { video: number; catalog: number; mpCards: number; site: number }
+  /** Бизнес-план компании (основа оценки вклада начальника), тысяч сум */
+  bizPlan: number
 }
 
 export const DEAL_BAND_IDS: DealBandId[] = [
@@ -49,6 +51,7 @@ export function emptyKpiSettings(): KpiPayrollSettings {
     certTariffs: { iso: 0, betterWork: 0, oekoFabric: 0, oekoGp: 0, bsci: 0 },
     exhibitionBonuses: { international: 0, regional: 0 },
     designerRates: { video: 0, catalog: 0, mpCards: 0, site: 0 },
+    bizPlan: 0,
   }
 }
 
@@ -76,6 +79,7 @@ export function normalizeKpiSettings(raw: unknown): KpiPayrollSettings {
     certTariffs: pick(src.certTariffs, ['iso', 'betterWork', 'oekoFabric', 'oekoGp', 'bsci'] as const),
     exhibitionBonuses: pick(src.exhibitionBonuses, ['international', 'regional'] as const),
     designerRates: pick(src.designerRates, ['video', 'catalog', 'mpCards', 'site'] as const),
+    bizPlan: num(src.bizPlan),
   }
 }
 

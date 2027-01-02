@@ -1,14 +1,12 @@
-const { FieldValue } = require('firebase-admin/firestore')
+const { randomUUID } = require('crypto')
+const { FieldValue, FieldPath, Timestamp } = require('firebase-admin/firestore')
 const {
-  evaluateKpiLead,
-  hasCrmWork,
-  historyForKpiClock,
+  evaluateLeadMonth,
+  KPI_RULES_VERSION,
+  DEFAULT_MIN_MOMENTS,
+  tashkentDay,
   isPauseText,
-  kpiClockStart,
-} = require('./kpiLeadSteps')
-
-const FINAL_STAGES = new Set(['deal', 'rejected', 'failed', 'abandoned'])
-const DEFAULT_MIN_MOMENTS = 3
+} = require('../shared/kpiRules.cjs')
 
 const DEFAULT_KPI_PROMPT = `Отбор KPI считает программа, не ИИ. Смотрит всю Историю за месяц, не один удачный день.
 
@@ -18,335 +16,777 @@ const DEFAULT_KPI_PROMPT = `Отбор KPI считает программа, н
    — 2 разных дня;
    — 2 разных вида работы;
    — лид не заброшен (нет 10+ дней тишины после последней работы);
-   — не на паузе. Сняли паузу — отсчёт с этого дня.
-   КП отправили, «ждём ответа», две недели пусто — это не KPI-лид.
+   — не на паузе. Сняли паузу — дни паузы не считаются, месяц ведения от даты открытия.
 3) Сделка в 1-м месяце = сразу.
-4) «Написала» без сути не шаг.`
+4) «Написала» без сути не шаг.
+5) Несколько смен этапа в один день = 1 шаг. Откат этапа — не шаг.`
 
-function resolveActiveMonths(client, month, history) {
-  const clock = kpiClockStart(client, history || [])
-  const raw = clock || client.openedDate || client.openedMonth || ''
-  const openedMonth = String(raw).slice(0, 7)
-  if (!/^\d{4}-\d{2}$/.test(openedMonth) || !/^\d{4}-\d{2}$/.test(month)) return 1
-  const [oy, om] = openedMonth.split('-').map(Number)
-  const [ty, tm] = month.split('-').map(Number)
-  return Math.min(99, Math.max(1, (ty - oy) * 12 + (tm - om) + 1))
+function isQuotaError(err) {
+  return /RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err || ''))
 }
 
-function leadCategories(client) {
-  if (Array.isArray(client.categories) && client.categories.length) {
-    return client.categories.filter(Boolean)
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function withQuotaRetry(fn, tries = 2) {
+  let last
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      return await fn()
+    } catch (err) {
+      last = err
+      if (!isQuotaError(err)) throw err
+      if (i < tries - 1) await sleep(600 * (i + 1) + Math.floor(Math.random() * 300))
+    }
   }
-  return client.category ? [client.category] : ['fabric']
+  throw last
 }
 
-function previousYearMonth(month) {
-  const [y, m] = String(month).split('-').map(Number)
-  const d = new Date(y, (m || 1) - 2, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+function tally(ctx, n) {
+  if (ctx && typeof ctx.reads === 'number') ctx.reads += Math.max(0, Number(n) || 0)
 }
 
-function entryMonth(entry) {
-  const date = String(entry?.date || '')
-  if (date.length >= 7) return date.slice(0, 7)
-  return ''
-}
-
-function workedInMonth(history, month) {
-  return (history || []).some((e) => {
-    const m = entryMonth(e)
-    if (m && m !== month) return false
-    if (!m) return false
-    return hasCrmWork([e])
+function quotaResetTashkentLabel(now = new Date()) {
+  const hourFmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Los_Angeles',
+    hour: '2-digit',
+    hour12: false,
   })
+  let t = Math.ceil(now.getTime() / 3600000) * 3600000
+  for (let i = 0; i < 30; i += 1, t += 3600000) {
+    if (Number(hourFmt.format(new Date(t))) % 24 === 0) break
+  }
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Asia/Tashkent',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(t))
 }
 
-async function loadClientHistory(db, clientId) {
-  let snap
-  try {
-    snap = await db
+function quotaErrorMessage(now = new Date()) {
+  return `Исчерпан дневной лимит базы, повторите после ${quotaResetTashkentLabel(now)}`
+}
+
+function toQuotaError(err, reads) {
+  const out = new Error(quotaErrorMessage())
+  out.status = 429
+  out.code = 'QUOTA_EXCEEDED'
+  out.reads = reads
+  out.cause = err
+  return out
+}
+
+function tashkentMonthUtcRange(month) {
+  const [y, m] = String(month).split('-').map(Number)
+  const start = new Date(Date.parse(`${month}-01T00:00:00+05:00`))
+  const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+  const end = new Date(Date.parse(`${nextMonth}-01T00:00:00+05:00`))
+  return { start: Timestamp.fromDate(start), end: Timestamp.fromDate(end) }
+}
+
+function mapHistoryDoc(doc) {
+  const data = doc.data() || {}
+  return {
+    date: tashkentDay(data.createdAt) || tashkentDay(data.date),
+    type: data.type || '',
+    text: data.text || '',
+    createdAt: data.createdAt,
+    fromStage: data.fromStage || null,
+    toStage: data.toStage || null,
+  }
+}
+
+async function loadClientHistory(db, clientId, month, ctx) {
+  const { start, end } = tashkentMonthUtcRange(month)
+  const rows = []
+  let last = null
+  for (let page = 0; page < 20; page += 1) {
+    let query = db
       .collection('client_history')
       .where('clientId', '==', clientId)
-      .orderBy('createdAt', 'desc')
-      .limit(120)
-      .get()
-  } catch {
-    snap = await db.collection('client_history').where('clientId', '==', clientId).limit(120).get()
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', end)
+      .orderBy('createdAt', 'asc')
+      .limit(200)
+    if (last) query = query.startAfter(last)
+    const snap = await withQuotaRetry(() => query.get())
+    tally(ctx, Math.max(1, snap.size))
+    snap.docs.forEach((d) => rows.push(mapHistoryDoc(d)))
+    if (snap.size < 200) return rows
+    last = snap.docs[snap.docs.length - 1]
   }
-  return snap.docs.map((d) => {
-    const data = d.data() || {}
-    let date = ''
-    const createdAt = data.createdAt
-    if (typeof createdAt === 'string' && createdAt.length >= 10) date = createdAt.slice(0, 10)
-    else if (createdAt && typeof createdAt.toDate === 'function') {
-      try {
-        date = createdAt.toDate().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-      } catch {
-        date = ''
-      }
-    } else {
-      const seconds = createdAt?.seconds || createdAt?._seconds
-      if (typeof seconds === 'number') {
-        date = new Date(seconds * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' })
-      }
-    }
-    return {
-      date,
-      type: data.type || '',
-      text: data.text || '',
-      createdAt,
-    }
-  })
-}
-
-function scoreFromHistory(client, history, minMoments, month) {
-  if (isPauseText(client?.waitStatus)) {
-    return evaluateKpiLead([], minMoments, month)
-  }
-  return evaluateKpiLead(historyForKpiClock(client, history || []), minMoments, month)
+  return rows
 }
 
 function kpiLogId(clientId, month) {
   return `kl_${clientId}_${month}`
 }
 
-async function findMonthLog(db, clientId, month) {
-  const named = await db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get()
-  if (named.exists) return named
+async function findMonthLogs(db, clientId, month, ctx) {
+  if (ctx?.knownLogs) {
+    return (ctx.knownLogs[clientId] || []).map((l) => ({
+      id: l.id,
+      ref: db.collection('kpi_lead_log').doc(l.id),
+      source: l.source || '',
+    }))
+  }
   try {
-    const snap = await db
-      .collection('kpi_lead_log')
-      .where('clientId', '==', clientId)
-      .where('month', '==', month)
-      .limit(1)
-      .get()
-    return snap.empty ? null : snap.docs[0]
-  } catch {
-    return null
+    const snap = await withQuotaRetry(() =>
+      db
+        .collection('kpi_lead_log')
+        .where('clientId', '==', clientId)
+        .where('month', '==', month)
+        .limit(20)
+        .get(),
+    )
+    tally(ctx, Math.max(1, snap.size))
+    return snap.docs.map((d) => ({ id: d.id, ref: d.ref, source: (d.data() || {}).source || '' }))
+  } catch (err) {
+    if (isQuotaError(err)) throw err
+    const named = await withQuotaRetry(() =>
+      db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get(),
+    )
+    tally(ctx, 1)
+    return named.exists
+      ? [{ id: named.id, ref: named.ref, source: (named.data() || {}).source || '' }]
+      : []
   }
 }
 
-async function updateClientKpi(db, clientId, fields) {
-  await db.collection('clients').doc(clientId).update({
-    ...fields,
-    kpiQualifiedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  })
+async function updateClientKpi(db, client, fields) {
+  const same =
+    client.kpiQualified === fields.kpiQualified &&
+    client.kpiQualifiedMonth === fields.kpiQualifiedMonth &&
+    String(client.kpiQualificationReason || '') === String(fields.kpiQualificationReason || '') &&
+    Number(client.kpiSignificantMoments) === Number(fields.kpiSignificantMoments) &&
+    Number(client.kpiRulesVersion) === Number(fields.kpiRulesVersion)
+  if (same && fields.kpiManualIncluded == null) return
+  await withQuotaRetry(() =>
+    db.collection('clients').doc(client.id).update({
+      ...fields,
+      kpiQualifiedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    }),
+  )
 }
 
 async function deleteMonthLog(db, clientId, month, options = {}) {
-  const refs = new Map()
-  const named = await db.collection('kpi_lead_log').doc(kpiLogId(clientId, month)).get()
-  if (named.exists) refs.set(named.id, named)
-  try {
-    const snap = await db
-      .collection('kpi_lead_log')
-      .where('clientId', '==', clientId)
-      .where('month', '==', month)
-      .limit(20)
-      .get()
-    snap.docs.forEach((doc) => refs.set(doc.id, doc))
-  } catch {
-    /* named doc is enough */
+  const logs = await findMonthLogs(db, clientId, month, options.ctx)
+  let removed = 0
+  for (const existing of logs) {
+    if (!options.force && existing.source === 'admin') continue
+    await withQuotaRetry(() => existing.ref.delete())
+    removed += 1
   }
-  for (const existing of refs.values()) {
-    const data = existing.data() || {}
-    const moments = Number(data.significantMoments) || 0
-    if (!options.force) {
-      if (moments >= 900) continue
-      if (data.source === 'admin') continue
-    }
-    await existing.ref.delete()
-  }
+  return removed
 }
 
-async function writeKpiLeadLog(db, client, significantMoments, month, activeMonthsCount, source = 'journal_steps') {
-  const existing = await findMonthLog(db, client.id, month)
-  if (existing) return { wrote: false }
-  const cats = leadCategories(client)
-  await db.collection('kpi_lead_log').doc(kpiLogId(client.id, month)).set({
+async function writeKpiLeadLog(db, client, parsed, month, source = 'journal_steps', ctx = null) {
+  const logs = await findMonthLogs(db, client.id, month, ctx)
+  const adminKeep = logs.find((l) => l.source === 'admin')
+  if (adminKeep && source !== 'admin') return { wrote: false, keptAdmin: true }
+  const cats = parsed.categories || []
+  const payload = {
     clientId: client.id,
     clientName: client.name || '',
     assignedTo: client.assignedTo || '',
     assignedToName: client.assignedToName || '',
-    category: cats[0] || 'fabric',
+    category: cats[0] || 'unset',
     categories: cats,
     country: client.country || null,
     month,
-    significantMoments,
+    significantMoments: parsed.significantMoments,
+    steps: parsed.steps,
+    days: parsed.days,
+    kinds: parsed.kinds,
+    lastStepDay: parsed.lastStepDay || '',
+    silenceDays: parsed.silenceDays || 0,
+    reason: parsed.reason || '',
+    rulesVersion: KPI_RULES_VERSION,
+    failReason: parsed.failReason || '',
     qualifiedAt: FieldValue.serverTimestamp(),
     fixedAt: FieldValue.serverTimestamp(),
     stage: client.stage || '',
-    activeMonthsCount,
+    activeMonthsCount: parsed.activeMonthsCount,
     source,
-  })
+  }
+  const ref = db.collection('kpi_lead_log').doc(kpiLogId(client.id, month))
+  await withQuotaRetry(() => ref.set(payload, { merge: true }))
+  for (const extra of logs) {
+    if (extra.id !== ref.id && extra.source !== 'admin') {
+      await withQuotaRetry(() => extra.ref.delete())
+    }
+  }
   return { wrote: true }
 }
 
-/**
- * Level 2 KPI: after the lead is active this month (or fast deal in month 1).
- * Counts manager steps on the lead from CRM history. Groq is not used.
- */
 async function qualifyLeadForKpi(db, _groq, client, history, config, month, options = {}) {
   const minMoments = Math.max(3, Number(config.minKpiMoments) || DEFAULT_MIN_MOMENTS)
-  const months = resolveActiveMonths(client, month, history)
+  const parsed = evaluateLeadMonth(client, history || [], month, {
+    minKpiMoments: minMoments,
+    historyError: Boolean(options.historyError),
+    today: options.today,
+  })
+  const months = parsed.activeMonthsCount
 
-  if (client.kpiManualMonth === month && client.kpiManualIncluded === false) {
-    await deleteMonthLog(db, client.id, month, { force: true })
-    await updateClientKpi(db, client.id, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: 'Админ снял лид из KPI вручную',
-      kpiManualIncluded: false,
-      kpiManualMonth: month,
-    })
-    return { qualifies: false, skipped: 'admin_exclude', activeMonthsCount: months }
-  }
-
-  if (client.kpiManualMonth === month && client.kpiManualIncluded === true) {
-    const moments = Number(client.kpiSignificantMoments) || minMoments
-    await updateClientKpi(db, client.id, {
-      kpiQualified: true,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: moments,
-      kpiQualificationReason: 'Админ засчитал лид вручную',
-      kpiManualIncluded: true,
-      kpiManualMonth: month,
-    })
-    await writeKpiLeadLog(db, client, moments, month, months, 'admin')
-    return { qualifies: true, skipped: 'admin_include', activeMonthsCount: months }
-  }
-
-  if (isPauseText(client.waitStatus)) {
-    await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client.id, {
+  if (parsed.skipped === 'admin_exclude') {
+    const removed = await deleteMonthLog(db, client.id, month, { force: true, ctx: options.ctx })
+    await updateClientKpi(db, client, {
       kpiQualified: false,
       kpiQualifiedMonth: month,
       kpiSignificantMoments: 0,
-      kpiQualificationReason:
-        'На паузе — не трогаем. KPI начнётся с дня, когда снимут паузу и снова начнут работу.',
+      kpiQualificationReason: parsed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: false,
+      kpiManualMonth: month,
     })
-    return { qualifies: false, skipped: 'paused', activeMonthsCount: months }
+    return { qualifies: false, skipped: 'admin_exclude', activeMonthsCount: months, removed, parsed }
   }
 
-  if (months > 3) {
-    await deleteMonthLog(db, client.id, month)
-    await updateClientKpi(db, client.id, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: 'Лид на 4-м месяце — максимальный срок истёк',
-    })
-    return { qualifies: false, reason: 'month4', activeMonthsCount: months }
-  }
-
-  if (client.stage === 'deal' && months === 1) {
-    await updateClientKpi(db, client.id, {
+  if (parsed.skipped === 'admin_include') {
+    await updateClientKpi(db, client, {
       kpiQualified: true,
       kpiQualifiedMonth: month,
-      kpiSignificantMoments: 999,
-      kpiQualificationReason: 'Сделка в 1-м месяце — зачёт в KPI автоматически',
+      kpiSignificantMoments: parsed.significantMoments,
+      kpiQualificationReason: parsed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: true,
+      kpiManualMonth: month,
     })
-    await writeKpiLeadLog(db, client, 999, month, months)
-    return { qualifies: true, autoDeal: true, significantMoments: 999, activeMonthsCount: months }
+    await writeKpiLeadLog(db, client, parsed, month, 'admin', options.ctx)
+    return { qualifies: true, skipped: 'admin_include', activeMonthsCount: months, parsed }
   }
 
-  if (FINAL_STAGES.has(client.stage)) {
-    await updateClientKpi(db, client.id, {
-      kpiQualified: false,
-      kpiQualifiedMonth: month,
-      kpiSignificantMoments: client.kpiSignificantMoments ?? 0,
-      kpiQualificationReason: `Этап «${client.stage}» — закрытая воронка, в KPI этого месяца не разбирается`,
-    })
-    return { skipped: 'final', activeMonthsCount: months }
-  }
-
-  const parsed = scoreFromHistory(client, history || [], minMoments, month)
-  const worked = workedInMonth(history || [], month)
-  const prevMonth = previousYearMonth(month)
-  const prevLog = await findMonthLog(db, client.id, prevMonth)
-
-  let qualifies = Boolean(parsed.qualifies && worked)
-  let reason = parsed.reason
-  let moments = parsed.significantMoments
-  let source = 'journal_steps'
-
-  if (!qualifies && worked && months <= 3) {
-    qualifies = true
-    source = 'month_work'
-    moments = Math.max(1, Number(parsed.significantMoments) || 0)
-    reason = `Засчитан: ${months}-й месяц работы, в ${month} есть записи в истории CRM.`
-  } else if (!qualifies && prevLog && months <= 3) {
-    qualifies = true
-    source = 'carry'
-    const prevMoments = Number(prevLog.data()?.significantMoments) || 0
-    moments = Math.max(1, prevMoments, Number(parsed.significantMoments) || 0)
-    reason = `Засчитан: лид уже был в KPI за ${prevMonth}, сейчас ${months}-й месяц ведения.`
-  } else if (!qualifies && !worked && !prevLog) {
-    reason = parsed.reason || `Нет работы в ${month} и не было в KPI прошлого месяца.`
-  }
-
-  await updateClientKpi(db, client.id, {
-    kpiQualified: qualifies,
+  await updateClientKpi(db, client, {
+    kpiQualified: Boolean(parsed.qualified),
     kpiQualifiedMonth: month,
-    kpiSignificantMoments: moments,
-    kpiQualificationReason: reason,
+    kpiSignificantMoments: parsed.significantMoments,
+    kpiQualificationReason: parsed.reason,
+    kpiRulesVersion: KPI_RULES_VERSION,
   })
-  if (qualifies) {
-    await writeKpiLeadLog(db, client, moments, month, months, source)
-  } else if ((history || []).length > 0) {
-    await deleteMonthLog(db, client.id, month)
+
+  if (parsed.qualified) {
+    const write = await writeKpiLeadLog(db, client, parsed, month, parsed.autoDeal ? 'deal_first_month' : 'journal_steps', options.ctx)
+    return { qualifies: true, activeMonthsCount: months, parsed, wrote: write.wrote }
   }
-  return { qualifies, reason, significantMoments: moments, source, activeMonthsCount: months }
+
+  const removed = await deleteMonthLog(db, client.id, month, { ctx: options.ctx })
+  return { qualifies: false, reason: parsed.failReason, activeMonthsCount: months, parsed, removed }
 }
 
-async function rebuildKpiMonth(db, month, options = {}) {
-  const config = {
-    minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
+const STALE_LOCK_MS = 2 * 60 * 1000
+const APPLY_BATCH = 25
+const EVAL_BATCH_MAX = 20
+
+function msOf(value) {
+  if (!value) return 0
+  if (typeof value.toMillis === 'function') return value.toMillis()
+  if (typeof value.toDate === 'function') return value.toDate().getTime()
+  const seconds = value.seconds ?? value._seconds
+  if (typeof seconds === 'number') return seconds * 1000
+  const n = Date.parse(String(value))
+  return Number.isFinite(n) ? n : 0
+}
+
+function isHeartbeatStale(data, now = Date.now()) {
+  const beat = msOf(data?.heartbeatAt) || msOf(data?.startedAt)
+  if (!beat) return true
+  return now - beat > STALE_LOCK_MS
+}
+
+async function monthIsLocked(db, month, ctx) {
+  const snap = await db.collection('kpi_month_lock').doc(month).get()
+  tally(ctx, 1)
+  return Boolean(snap.exists && snap.data()?.locked)
+}
+
+/**
+ * Кандидаты = клиенты с записью в Истории за месяц ∪ клиенты из kpi_lead_log за месяц.
+ * Только поле clientId (select), с where по createdAt и limit. Один раз за прогон.
+ */
+async function collectCandidates(db, month, ctx) {
+  const ids = new Set()
+  const knownLogs = {}
+  const { start, end } = tashkentMonthUtcRange(month)
+  let last = null
+  for (let page = 0; page < 60; page += 1) {
+    let query = db
+      .collection('client_history')
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', end)
+      .orderBy('createdAt', 'asc')
+      .select('clientId')
+      .limit(500)
+    if (last) query = query.startAfter(last)
+    const snap = await withQuotaRetry(() => query.get())
+    tally(ctx, Math.max(1, snap.size))
+    snap.docs.forEach((d) => {
+      const id = String((d.data() || {}).clientId || '')
+      if (id) ids.add(id)
+    })
+    if (snap.size < 500) break
+    last = snap.docs[snap.docs.length - 1]
   }
-  const snap = await db.collection('clients').get()
-  const start = Number(options.offset) || 0
-  const max = Number(options.maxClients) || 60
-  const docs = snap.docs.slice(start, start + max)
-  let processed = 0
-  let wrote = 0
-  for (const docSnap of docs) {
-    const client = { id: docSnap.id, ...docSnap.data() }
-    let history = []
-    try {
-      history = await loadClientHistory(db, client.id)
-    } catch (err) {
-      console.error(`history load failed for ${client.id}`, err)
-    }
-    try {
-      const result = await qualifyLeadForKpi(db, null, client, history, config, month, options)
-      processed += 1
-      if (result.qualifies) wrote += 1
-    } catch (err) {
-      console.error(`KPI rebuild failed for ${client.id}`, err)
-      processed += 1
-    }
+  last = null
+  for (let page = 0; page < 20; page += 1) {
+    let query = db
+      .collection('kpi_lead_log')
+      .where('month', '==', month)
+      .select('clientId', 'source')
+      .limit(500)
+    if (last) query = query.startAfter(last)
+    const snap = await withQuotaRetry(() => query.get())
+    tally(ctx, Math.max(1, snap.size))
+    snap.docs.forEach((d) => {
+      const data = d.data() || {}
+      const id = String(data.clientId || '')
+      if (!id) return
+      ids.add(id)
+      if (!knownLogs[id]) knownLogs[id] = []
+      knownLogs[id].push({ id: d.id, source: data.source || '' })
+    })
+    if (snap.size < 500) break
+    last = snap.docs[snap.docs.length - 1]
   }
-  const remaining = Math.max(0, snap.size - start - docs.length)
+  return { ids: [...ids], knownLogs }
+}
+
+async function claimRebuildLock(db, month, runId, uid, force, ctx) {
+  const ref = db.collection('kpi_rebuild_lock').doc(month)
+  const snap = await ref.get()
+  tally(ctx, 1)
+  const data = snap.exists ? snap.data() || {} : {}
+  if (snap.exists && data.runId && data.runId !== runId && !isHeartbeatStale(data) && !force) {
+    const err = new Error('Пересчёт уже идёт')
+    err.status = 409
+    err.code = 'REBUILD_BUSY'
+    err.runId = data.runId
+    throw err
+  }
+  await ref.set(
+    {
+      month,
+      runId,
+      startedAt:
+        data.runId === runId
+          ? data.startedAt || FieldValue.serverTimestamp()
+          : FieldValue.serverTimestamp(),
+      heartbeatAt: FieldValue.serverTimestamp(),
+      ownerUid: uid || null,
+    },
+    { merge: true },
+  )
+}
+
+async function heartbeatLock(db, month, runId) {
+  await db
+    .collection('kpi_rebuild_lock')
+    .doc(month)
+    .set({ runId, heartbeatAt: FieldValue.serverTimestamp() }, { merge: true })
+}
+
+async function releaseRebuildLock(db, month, runId, ctx) {
+  const ref = db.collection('kpi_rebuild_lock').doc(month)
+  const snap = await ref.get()
+  tally(ctx, 1)
+  if (!snap.exists) return
+  if (snap.data()?.runId && snap.data().runId !== runId) return
+  await ref.delete()
+}
+
+function packParsed(parsed) {
+  return {
+    qualified: Boolean(parsed.qualified),
+    reason: parsed.reason || '',
+    steps: parsed.steps || 0,
+    days: parsed.days || 0,
+    kinds: parsed.kinds || 0,
+    significantMoments: parsed.significantMoments || 0,
+    lastStepDay: parsed.lastStepDay || '',
+    silenceDays: parsed.silenceDays || 0,
+    failReason: parsed.failReason || '',
+    autoDeal: Boolean(parsed.autoDeal),
+    activeMonthsCount: parsed.activeMonthsCount || 1,
+    categories: parsed.categories || [],
+    skipped: parsed.skipped || '',
+  }
+}
+
+const CLIENT_SNAPSHOT_FIELDS = [
+  'name',
+  'assignedTo',
+  'assignedToName',
+  'country',
+  'stage',
+  'kpiQualified',
+  'kpiQualifiedMonth',
+  'kpiQualificationReason',
+  'kpiSignificantMoments',
+  'kpiRulesVersion',
+  'kpiManualIncluded',
+  'kpiManualMonth',
+]
+
+function snapshotClient(client) {
+  const out = {}
+  for (const key of CLIENT_SNAPSHOT_FIELDS) out[key] = client[key] === undefined ? null : client[key]
+  return out
+}
+
+async function applyOneResult(db, month, client, packed, config, ctx) {
+  const parsed = { ...packed, qualifies: packed.qualified }
+  if (
+    packed.skipped === 'admin_include' ||
+    (client.kpiManualMonth === month && client.kpiManualIncluded === true)
+  ) {
+    const hasAdminLog = (ctx?.knownLogs?.[client.id] || []).some((l) => l.source === 'admin')
+    if (hasAdminLog) return { wrote: 1, removed: 0 }
+    await qualifyLeadForKpi(db, null, client, [], config, month, { ctx })
+    return { wrote: 1, removed: 0 }
+  }
+  if (
+    packed.skipped === 'admin_exclude' ||
+    (client.kpiManualMonth === month && client.kpiManualIncluded === false)
+  ) {
+    const removed = await deleteMonthLog(db, client.id, month, { force: true, ctx })
+    await updateClientKpi(db, client, {
+      kpiQualified: false,
+      kpiQualifiedMonth: month,
+      kpiSignificantMoments: 0,
+      kpiQualificationReason: packed.reason,
+      kpiRulesVersion: KPI_RULES_VERSION,
+      kpiManualIncluded: false,
+      kpiManualMonth: month,
+    })
+    return { wrote: 0, removed }
+  }
+  await updateClientKpi(db, client, {
+    kpiQualified: Boolean(packed.qualified),
+    kpiQualifiedMonth: month,
+    kpiSignificantMoments: packed.significantMoments,
+    kpiQualificationReason: packed.reason,
+    kpiRulesVersion: KPI_RULES_VERSION,
+  })
+  if (packed.qualified) {
+    await writeKpiLeadLog(
+      db,
+      client,
+      parsed,
+      month,
+      packed.autoDeal ? 'deal_first_month' : 'journal_steps',
+      ctx,
+    )
+    return { wrote: 1, removed: 0 }
+  }
+  const removed = await deleteMonthLog(db, client.id, month, { ctx })
+  return { wrote: 0, removed }
+}
+
+function baseResponse(month, runId, run, total, timings) {
   return {
     ok: true,
     month,
-    processed,
-    wrote,
-    remaining,
-    offset: start + docs.length,
-    total: snap.size,
+    runId,
+    wrote: Number(run.wrote) || 0,
+    removed: Number(run.removed) || 0,
+    errors: Number(run.errors) || 0,
+    total,
+    paused: false,
+    timings,
+    rulesVersion: KPI_RULES_VERSION,
   }
+}
+
+async function rebuildKpiMonth(db, month, options = {}) {
+  const ctx = { reads: 0 }
+  try {
+    return await rebuildKpiMonthInner(db, month, options, ctx)
+  } catch (err) {
+    if (isQuotaError(err)) throw toQuotaError(err, ctx.reads)
+    err.reads = ctx.reads
+    throw err
+  }
+}
+
+async function rebuildKpiMonthInner(db, month, options, ctx) {
+  const timings = {}
+  const t0 = Date.now()
+  const mark = (k) => {
+    timings[k] = Date.now() - t0
+  }
+  const finish = (payload, prevReads) => {
+    const readsTotal = (Number(prevReads) || 0) + ctx.reads
+    timings.reads = ctx.reads
+    timings.readsTotal = readsTotal
+    return { ...payload, reads: ctx.reads, readsTotal, timings }
+  }
+  const deadline = t0 + (Number(options.timeBudgetMs) || 52000)
+
+  const config = {
+    minKpiMoments: Math.max(3, Number(options.minKpiMoments) || DEFAULT_MIN_MOMENTS),
+  }
+  const uid = options.uid || null
+  let runId = String(options.runId || '').trim()
+  let offset = Number(options.offset) || 0
+  const max = Math.min(EVAL_BATCH_MAX, Math.max(1, Number(options.maxClients) || 10))
+
+  if (!runId) {
+    if ((await monthIsLocked(db, month, ctx)) && !options.forceUnlock) {
+      const err = new Error('Месяц закрыт. Повторный пересчёт только с подтверждением админа.')
+      err.status = 423
+      err.code = 'MONTH_LOCKED'
+      throw err
+    }
+    mark('monthLock')
+    runId = randomUUID()
+    await claimRebuildLock(db, month, runId, uid, Boolean(options.forceUnlock), ctx)
+    mark('lock')
+    const { ids, knownLogs } = await collectCandidates(db, month, ctx)
+    mark('collectIds')
+    await db.collection('kpi_rebuild_runs').doc(runId).set({
+      month,
+      ids,
+      knownLogs,
+      total: ids.length,
+      status: 'running',
+      phase: 'eval',
+      processed: 0,
+      wrote: 0,
+      removed: 0,
+      errors: 0,
+      applyCursor: '',
+      applied: 0,
+      reads: ctx.reads,
+      ownerUid: uid,
+      startedAt: FieldValue.serverTimestamp(),
+      heartbeatAt: FieldValue.serverTimestamp(),
+      rulesVersion: KPI_RULES_VERSION,
+    })
+    mark('saveRun')
+    return finish(
+      {
+        ...baseResponse(month, runId, {}, ids.length, timings),
+        status: 'listed',
+        phase: 'eval',
+        processed: 0,
+        remaining: ids.length,
+        offset: 0,
+        nextOffset: 0,
+      },
+      0,
+    )
+  }
+
+  await claimRebuildLock(db, month, runId, uid, Boolean(options.forceUnlock), ctx)
+  mark('lock')
+  const runRef = db.collection('kpi_rebuild_runs').doc(runId)
+  const runSnap = await runRef.get()
+  tally(ctx, 1)
+  if (!runSnap.exists) {
+    const err = new Error('Прогон пересчёта не найден. Запустите заново.')
+    err.status = 404
+    throw err
+  }
+  const run = runSnap.data() || {}
+  const prevReads = Number(run.reads) || 0
+  const ids = Array.isArray(run.ids) ? run.ids : []
+  const total = ids.length
+  const phase = run.phase || 'eval'
+
+  if (phase === 'eval') {
+    const already = Number(run.processed) || 0
+    if (offset < already) offset = already
+    const slice = ids.slice(offset, offset + max)
+    if (slice.length === 0) {
+      await runRef.set(
+        {
+          phase: 'apply',
+          reads: FieldValue.increment(ctx.reads),
+          heartbeatAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      )
+      return finish(
+        {
+          ...baseResponse(month, runId, run, total, timings),
+          status: 'applying',
+          phase: 'apply',
+          processed: total,
+          remaining: 0,
+          offset: total,
+          nextOffset: total,
+        },
+        prevReads,
+      )
+    }
+
+    const refs = slice.map((id) => db.collection('clients').doc(id))
+    const clientSnaps = await withQuotaRetry(() => db.getAll(...refs))
+    tally(ctx, clientSnaps.length)
+    mark('loadClients')
+
+    let processed = 0
+    let errors = 0
+    for (const clientSnap of clientSnaps) {
+      if (processed >= 1 && Date.now() > deadline - 2000) break
+      const clientId = clientSnap.id
+      if (!clientSnap.exists) {
+        await runRef
+          .collection('results')
+          .doc(clientId)
+          .set({ clientId, missing: true, qualified: false, reason: 'Карточка не найдена' })
+        processed += 1
+        continue
+      }
+      const client = { id: clientSnap.id, ...clientSnap.data() }
+      let history = []
+      let historyError = false
+      try {
+        history = await loadClientHistory(db, clientId, month, ctx)
+      } catch (err) {
+        if (isQuotaError(err)) throw err
+        historyError = true
+        timings[`hist_${clientId.slice(0, 6)}`] = String(err?.message || err).slice(0, 120)
+      }
+      const parsed = evaluateLeadMonth(client, history, month, {
+        minKpiMoments: config.minKpiMoments,
+        historyError,
+      })
+      await runRef.collection('results').doc(clientId).set({
+        clientId,
+        ...packParsed(parsed),
+        historyError,
+        client: snapshotClient(client),
+      })
+      processed += 1
+      if (historyError) errors += 1
+    }
+    mark('evalBatch')
+    if (processed < 1) {
+      const err = new Error('Пересчёт не продвинулся: пачка пустая')
+      err.status = 500
+      throw err
+    }
+    const nextOffset = offset + processed
+    if (nextOffset <= offset) {
+      const err = new Error('Пересчёт не продвинулся: offset не вырос')
+      err.status = 500
+      throw err
+    }
+    const nextPhase = nextOffset >= total ? 'apply' : 'eval'
+    await runRef.set(
+      {
+        processed: nextOffset,
+        errors: Number(run.errors || 0) + errors,
+        phase: nextPhase,
+        reads: FieldValue.increment(ctx.reads),
+        heartbeatAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    )
+    await heartbeatLock(db, month, runId)
+    return finish(
+      {
+        ...baseResponse(month, runId, { ...run, errors: Number(run.errors || 0) + errors }, total, timings),
+        status: nextPhase === 'apply' ? 'applying' : 'running',
+        phase: nextPhase,
+        processed: nextOffset,
+        remaining: Math.max(0, total - nextOffset),
+        offset: nextOffset,
+        nextOffset,
+      },
+      prevReads,
+    )
+  }
+
+  ctx.knownLogs = run.knownLogs && typeof run.knownLogs === 'object' ? run.knownLogs : {}
+  const cursor = String(run.applyCursor || '')
+  let resultsQuery = runRef
+    .collection('results')
+    .orderBy(FieldPath.documentId())
+    .limit(APPLY_BATCH)
+  if (cursor) resultsQuery = resultsQuery.startAfter(cursor)
+  const resultSnap = await withQuotaRetry(() => resultsQuery.get())
+  tally(ctx, Math.max(1, resultSnap.size))
+  mark('loadResults')
+
+  let wrote = 0
+  let removed = 0
+  let applied = 0
+  let lastId = cursor
+  for (const doc of resultSnap.docs) {
+    if (applied >= 1 && Date.now() > deadline - 2000) break
+    const packed = doc.data() || {}
+    lastId = doc.id
+    applied += 1
+    if (packed.missing || !packed.client) continue
+    const client = { id: doc.id, ...packed.client }
+    try {
+      const out = await applyOneResult(db, month, client, packed, config, ctx)
+      wrote += out.wrote
+      removed += Number(out.removed) || 0
+    } catch (err) {
+      if (isQuotaError(err)) throw err
+      timings[`apply_${doc.id.slice(0, 6)}`] = String(err?.message || err).slice(0, 120)
+    }
+  }
+  mark('apply')
+  const exhausted = resultSnap.size < APPLY_BATCH && applied >= resultSnap.size
+  const done = exhausted
+  await runRef.set(
+    {
+      applyCursor: lastId,
+      applied: FieldValue.increment(applied),
+      wrote: FieldValue.increment(wrote),
+      removed: FieldValue.increment(removed),
+      status: done ? 'done' : 'running',
+      phase: done ? 'done' : 'apply',
+      reads: FieldValue.increment(ctx.reads),
+      heartbeatAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  )
+  if (done) await releaseRebuildLock(db, month, runId, ctx)
+  else await heartbeatLock(db, month, runId)
+  const merged = {
+    ...run,
+    wrote: Number(run.wrote || 0) + wrote,
+    removed: Number(run.removed || 0) + removed,
+  }
+  return finish(
+    {
+      ...baseResponse(month, runId, merged, total, timings),
+      status: done ? 'done' : 'applying',
+      phase: done ? 'done' : 'apply',
+      processed: total,
+      remaining: done ? 0 : Math.max(1, total - (Number(run.applied || 0) + applied)),
+      offset: total,
+      nextOffset: total,
+      applied: Number(run.applied || 0) + applied,
+    },
+    prevReads,
+  )
+}
+async function lockKpiMonth(db, month, uid, locked) {
+  await db.collection('kpi_month_lock').doc(month).set(
+    {
+      month,
+      locked: Boolean(locked),
+      lockedAt: FieldValue.serverTimestamp(),
+      lockedBy: uid || null,
+    },
+    { merge: true },
+  )
+  return { ok: true, month, locked: Boolean(locked) }
 }
 
 async function testKpiQualification(_db, _groq, client, history, config, month) {
   const minMoments = Math.max(3, Number(config.minKpiMoments) || DEFAULT_MIN_MOMENTS)
-  const months = resolveActiveMonths(client, month, history)
-  const parsed = scoreFromHistory(client, history || [], minMoments, month)
+  const parsed = evaluateLeadMonth(client, history || [], month, { minKpiMoments: minMoments })
   return {
     ...parsed,
-    activeMonthsCount: months,
     minKpiMoments: minMoments,
     clientName: client.name,
     prompt: DEFAULT_KPI_PROMPT.split('{minKpiMoments}').join(String(minMoments)),
@@ -356,8 +796,15 @@ async function testKpiQualification(_db, _groq, client, history, config, month) 
 module.exports = {
   DEFAULT_KPI_PROMPT,
   DEFAULT_MIN_MOMENTS,
+  KPI_RULES_VERSION,
+  isPauseText,
   qualifyLeadForKpi,
   testKpiQualification,
-  resolveActiveMonths,
   rebuildKpiMonth,
+  lockKpiMonth,
+  monthIsLocked,
+  isHeartbeatStale,
+  isQuotaError,
+  quotaErrorMessage,
+  toQuotaError,
 }

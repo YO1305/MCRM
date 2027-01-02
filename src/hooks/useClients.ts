@@ -62,7 +62,7 @@ const emptySales = {
 }
 
 export function useClients() {
-  const { user, isAdmin, isRealAdmin } = useAuth()
+  const { user, isAdmin, isRealAdmin, isHead, isViewer, canWrite } = useAuth()
   const [clients, setClients] = useState<Client[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -76,7 +76,7 @@ export function useClients() {
 
     setLoading(true)
 
-    if (isAdmin || user.position === 'head') {
+    if (isAdmin || isHead || isViewer) {
       return subscribeToCollection<Client>(
         'clients',
         [],
@@ -140,13 +140,14 @@ export function useClients() {
       unsubLead()
       unsubSales()
     }
-  }, [user, isAdmin, user?.position])
+  }, [user, isAdmin, isHead, isViewer, user?.position])
 
   async function createClient(
     input: ClientInput,
     assignee: { id: string; name: string },
   ) {
     if (!user) throw new Error('Not authenticated')
+    if (!canWrite) throw new Error('Наблюдатель не может создавать карточки')
     if (!input.country) throw new Error('Country required')
     const products = normalizeProducts(input.products)
     if (!products.length) throw new Error('Products required')
@@ -271,6 +272,16 @@ export function useClients() {
       data.products !== undefined ? normalizeProducts(data.products) : client?.products || []
 
     const patch: Record<string, unknown> = { ...data }
+    const openedChanged =
+      data.openedDate !== undefined && data.openedDate !== client?.openedDate
+    const resumeChanged =
+      'workResumedDate' in data &&
+      data.workResumedDate !== (client as { workResumedDate?: string | null } | undefined)?.workResumedDate
+    if ((openedChanged || resumeChanged) && !isAdmin) {
+      delete patch.openedDate
+      delete patch.openedMonth
+      delete patch.workResumedDate
+    }
     if (data.country !== undefined || data.products !== undefined) {
       const cats = resolveKpiCategories(nextCountry, nextProducts)
       patch.categories = cats
@@ -292,6 +303,20 @@ export function useClients() {
     )
 
     await updateDocument('clients', clientId, patch)
+
+    if (isAdmin && (openedChanged || resumeChanged)) {
+      await createDocument('client_history', {
+        clientId,
+        type: 'system',
+        text: openedChanged
+          ? `Админ сменил дату открытия: ${client?.openedDate || '—'} → ${data.openedDate || '—'}`
+          : `Админ сменил дату снятия паузы`,
+        fromStage: null,
+        toStage: null,
+        authorId: user.id,
+        authorName: user.name,
+      })
+    }
 
     if (data.stage && opts?.previousStage && data.stage !== opts.previousStage) {
       await createDocument('client_history', {

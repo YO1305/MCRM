@@ -32,7 +32,10 @@ const POSITIONS = new Set([
   'dev_manager',
   'assistant',
   'operator',
+  'viewer',
 ])
+
+const ROLES = new Set(['admin', 'head', 'employee', 'viewer'])
 
 const SECTIONS = new Set([
   'dashboard',
@@ -90,8 +93,10 @@ export default async function handler(req, res) {
 
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
     const name = String(body.name || '').trim()
-    const position = String(body.position || '').trim()
-    const role = body.role === 'admin' ? 'admin' : 'employee'
+    let position = String(body.position || '').trim()
+    const role = ROLES.has(String(body.role || '')) ? String(body.role) : 'employee'
+    if (role === 'head') position = 'head'
+    if (role === 'viewer') position = 'viewer'
     const withLogin = Boolean(body.withLogin)
     const emailRaw = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
     const passwordRaw = typeof body.password === 'string' ? body.password : ''
